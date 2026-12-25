@@ -22,7 +22,7 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
 
@@ -51,7 +51,7 @@ jobs:
           for i in $(seq 1 400); do [ -f /tmp/sdk.done ] && break; sleep 1; done; tail -2 /tmp/sdk.log
 
       - name: Trial on emulator
-        timeout-minutes: 14
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

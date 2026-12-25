@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 发版：取回云端打好的正式包 → 对齐、签名 → 再查一遍 → 放到 download 分支（手机上的「下载最新版」就下这里的）。
+# 发版：取回云端打好的正式包（已经对齐）→ 签名 → 再查一遍 → 放到 download 分支（手机上的「下载最新版」就下这里的）。
 # 要先有 signing/huipai.jks 和 signing/pass.txt（不在仓库里）。用法：bash scripts/publish.sh "这一版改了什么"
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -7,8 +7,7 @@ OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
 git fetch -q origin +apk:refs/remotes/origin/apk
 git archive origin/apk | tar -x -C "$OUT"
 RUN=$(grep -oP '(?<=run=)\d+' "$OUT/version.txt")
-zipalign -f -P 16 4 "$OUT/huipai-unsigned.apk" "$OUT/a.apk" 2>/dev/null || zipalign -f -p 4 "$OUT/huipai-unsigned.apk" "$OUT/a.apk"
-apksigner sign --ks signing/huipai.jks --ks-key-alias huipai --ks-pass file:signing/pass.txt --key-pass file:signing/pass.txt --out "$OUT/huipai.apk" "$OUT/a.apk" 2>&1 | grep -v Picked || true
+apksigner sign --ks signing/huipai.jks --ks-key-alias huipai --ks-pass file:signing/pass.txt --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --out "$OUT/huipai.apk" "$OUT/huipai-unsigned.apk" 2> >(grep -v Picked >&2)
 apksigner verify --print-certs "$OUT/huipai.apk" 2>/dev/null | grep "DN: CN=Huipai" || { echo "签名不对"; exit 1; }
 aapt dump badging "$OUT/huipai.apk" | grep -E "^package|native-code|uses-permission"
 if aapt dump badging "$OUT/huipai.apk" | grep "uses-permission" | grep -v -e "android.permission.CAMERA'" -e "android.permission.VIBRATE'" -e "app.huipai.DYNAMIC"; then echo "多出了权限，不发"; exit 1; fi

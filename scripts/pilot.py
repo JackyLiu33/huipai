@@ -8,6 +8,7 @@ sys.path.insert(0, '/tmp/pb')
 import grpc, emulator_controller_pb2 as pb, emulator_controller_pb2_grpc as rpc
 em = rpc.EmulatorControllerStub(grpc.insecure_channel('localhost:8554'))
 ROT = pb.PhysicalModelValue.PhysicalType.Value('ROTATION')
+POS = pb.PhysicalModelValue.PhysicalType.Value('POSITION')
 pose = [0.0, 0.0, 0.0]
 def hold(p):
     pose[:] = p
@@ -16,8 +17,8 @@ def glide(to, sec=1.0):
     a = list(pose); n = max(1, int(sec * 30))
     for i in range(1, n + 1):
         k = i / n; k = k * k * (3 - 2 * k); hold([x + (y - x) * k for x, y in zip(a, to)]); time.sleep(1 / 30)
-def shot(name):
-    screen()
+def shot(name, clean=True):
+    if clean: screen()
     d = subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout; open('/tmp/s.png', 'wb').write(d)
     from PIL import Image; Image.open('/tmp/s.png').convert('RGB').resize((540, 1200)).save(f'/tmp/shots/{name}.jpg', quality=85)
 sh = lambda *a: subprocess.run(['adb', 'shell', *a], capture_output=True, text=True).stdout
@@ -26,7 +27,7 @@ def listen():
     p = subprocess.Popen(['adb', 'logcat', '-v', 'raw', '-T', '1', '-s', 'Huipai:D'], stdout=subprocess.PIPE, text=True, errors='replace')
     for l in p.stdout:
         m = re.search(r'phase=(\S+) dot=(\S+?),(\S+)', l)
-        if m: last.update(phase=m[1], x=None if m[2] == 'null' else float(m[2]), y=None if m[3] == 'null' else float(m[3]), raw=l.strip(), at=time.time(), n=last.get('n', 0) + 1)
+        if m: last.update(phase=m[1], lean=float(re.search(r'lean=(\S+)', l)[1]) if 'lean=' in l else 0, x=None if m[2] == 'null' else float(m[2]), y=None if m[3] == 'null' else float(m[3]), raw=l.strip(), at=time.time(), n=last.get('n', 0) + 1)
 threading.Thread(target=listen, daemon=True).start()
 def screen():
     """读屏幕上的字。模拟手机太慢时系统会弹“某某 isn't responding”挡住屏幕，和我们无关，关掉再读。"""
@@ -55,6 +56,7 @@ def drive(limit, seen):
             dx, dy = max(-.7, min(.7, s['x'] - .5)), max(-.7, min(.7, s['y'] - .5))
             # 圆点在右边 → 手机往右转（偏航角变小）；圆点在上面 → 手机往上抬
             hold([pose[0] - dy * 22, pose[1] - dx * 16, pose[2]])
+        if '转正' in s['raw']: hold([pose[0], pose[1], pose[2] + s['lean'] * .6])
         if ph in ('READY', 'HELP_READY'):
             print('   走法 ', '  '.join(f'{a}s {b}' for a, b, _ in trace)); return time.time() - t0
     print('   没走成', trace[-6:]); return None
@@ -68,10 +70,12 @@ elif sys.argv[1] == 'live':
         glide([p, y, 0], 1.0); time.sleep(.4); r = drive(45, f'2{i}-a-guide'); time.sleep(.6); shot(f'2{i}-b-{"ready" if r else "stuck"}'); print(f'朝向 {y}：', r and round(r, 1), '|', last.get('raw'))
     glide([-5, 0, 12], .8); time.sleep(1); shot('2a-tilted'); print('歪着拿：', last.get('raw')); glide([-5, 0, 0], .5)
     glide([-5, 0, 90], .8); r = drive(25, ''); shot('2b-landscape'); print('横着拿：', last.get('raw')); glide([-5, 0, 0], .8); time.sleep(2)
-    drive(40, ''); print('按快门', tap_text('拍照')); [time.sleep(1) for _ in range(20) if '点开看' not in screen()]; shot('2c-justshot'); tap_text('刚拍的'); time.sleep(1.5); shot('2d-review'); sh('input', 'keyevent', 'KEYCODE_BACK')
+    drive(40, ''); print('按快门', tap_text('拍照')); [(time.sleep(.7), shot(f'2c-justshot{k}', False)) for k in range(7)]; time.sleep(4); tap_text('刚拍的'); time.sleep(1.5); shot('2d-review'); sh('input', 'keyevent', 'KEYCODE_BACK')
     time.sleep(1); tap_text('更多'); time.sleep(1); shot('2e-more'); sh('input', 'keyevent', 'KEYCODE_BACK'); time.sleep(1)
     # 点一下要拍的东西：点在画面左下（0.3, 0.7），主角就得在那里
     sh('input', 'tap', '324', '1290'); time.sleep(.8); shot('2f-picked'); print('点了以后', last.get('raw')); r = drive(30, '2g-guide'); time.sleep(.5); shot('2h-ready'); print('照点的拍：', r, last.get('raw'))
+    # 身后的墙上挂着一张人像：先离得远（该让人走近），再走近
+    for y in (160, 175, 190, 205): glide([0, y, 0], .6); time.sleep(5); shot(f'5-far{y}', False); print('朝墙', y, last.get('raw'))
 else:
     hold([-5, 20, 0]); time.sleep(1.5); tap_text('请人帮拍'); time.sleep(1.5); shot('41-set'); tap_text('定好了，交给对方'); time.sleep(1.5); shot('42-same')
     glide([-5, 80, 0], .8); time.sleep(.5); shot('43-far'); print('转开以后', last.get('raw')); r = drive(40, ''); time.sleep(.3); shot('44-back'); print('找回来用了', r, last.get('raw'))
