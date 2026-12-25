@@ -1,0 +1,267 @@
+package app.huipai.track
+
+import app.huipai.brain.Advice
+import app.huipai.brain.Box
+import app.huipai.brain.Kind
+import app.huipai.brain.Say
+import app.huipai.brain.Step
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+enum class Phase {
+    /** 等手机端稳、正在看 */
+    LOOK,
+    /** 圆点亮着，带着走 */
+    GUIDE,
+    /** 对准了，正在自动拉近 */
+    ZOOM,
+    /** 可以拍了 */
+    READY,
+    /** 得走两步：后退、走近 */
+    STEP,
+}
+
+/** 屏幕上此刻该显示什么。坐标是取景画面里的 0..1。 */
+class Cue(
+    val phase: Phase,
+    val title: String,
+    val why: String = "",
+    val dot: Pair<Float, Float>? = null,
+    /** 建议取景框的四个角，从左上顺时针。 */
+    val corners: List<Pair<Float, Float>>? = null,
+    val step: Step? = null,
+)
+
+/** 手机此刻的姿态。 */
+class Hold(
+    /** 转得多快，度/秒 */
+    val speed: Float,
+    /** 歪了几度，正 = 顺时针 */
+    val lean: Float,
+    /** 镜头朝下几度 */
+    val down: Float,
+    /** 横着拿：0 / 90 / 180 / 270，顺时针 */
+    val turned: Int,
+)
+
+/**
+ * 教练：什么时候看画面、看完怎么带、什么时候算对准。
+ * 不依赖安卓，电脑上能把“一个人跟着圆点走”整个模拟一遍。
+ */
+class Coach(
+    /** 去看一眼当前画面，看完回调 [advise] */
+    private val think: () -> Unit,
+    private val zoomTo: (Float) -> Unit,
+    /** 对准了，震一下 */
+    private val tick: () -> Unit,
+) {
+    /** 正在跟着的建议：目标点、取景框角，都记在看画面那一刻的坐标里。 */
+    class Plan(val advice: Advice, val turned: Int, val x: Float, val y: Float, val corners: List<Pair<Float, Float>>, val since: Long)
+
+    private val tracker = Tracker()
+    /** 给内测脚本看的：跟得准不准、陀螺仪方向对不对。 */
+    val trace get() = "trust=${tracker.trust} agree=${tracker.agree}"
+    var plan: Plan? = null
+        private set
+    var phase = Phase.LOOK
+        private set
+    var cue = Cue(Phase.LOOK, HELLO)
+        private set
+
+    private var thinking = false
+    private var began = false
+    private var steadyFrom = 0L
+    private var alignedFrom = 0L
+    private var lostFrom = 0L
+    private var zoomFrom = 0L
+    private var thoughtAt = -10_000L
+    private var turnedThen = 0
+    /** 提示过“后退”，但退不了：这个场景里不再提。 */
+    private var skip: Step? = null
+    /** 自动拉近之前的倍数；0 = 没有自动拉近过。 */
+    private var home = 0f
+    private var words = ""
+    private var wordsAt = 0L
+    private var w = 120
+    private var h = 160
+
+    fun reset() {
+        plan = null
+        phase = Phase.LOOK
+        thinking = false
+        began = false
+        steadyFrom = 0
+        skip = null
+        home = 0f
+        thoughtAt = -10_000
+        cue = Cue(Phase.LOOK, HELLO)
+    }
+
+    /** 每来一帧调一次。@param gyro 上一帧到这一帧手机转动造成的画面移动 */
+    fun frame(f: Frame, now: Long, hold: Hold, zoom: Float, gyro: Move?) {
+        w = f.w
+        h = f.h
+        if (began) tracker.next(f, gyro)
+        if (hold.speed > 6) steadyFrom = 0 else if (steadyFrom == 0L) steadyFrom = now
+        val steady = steadyFrom > 0 && now - steadyFrom >= 250
+        val p = plan
+        if (p != null) follow(p, now, hold, zoom)
+        if (!thinking && steady && due(now)) {
+            thinking = true
+            thoughtAt = now
+            turnedThen = hold.turned
+            // 从这一帧开始跟，等看完再把结果换算到最新画面上
+            if (plan == null) { tracker.start(f); began = true; shift = Move.NONE } else shift = tracker.total
+            think()
+        }
+        cue = show(now, hold)
+    }
+
+    /** 看画面那一刻，画面相对起点已经移动了多少。 */
+    private var shift = Move.NONE
+
+    private fun due(now: Long) = when (phase) {
+        Phase.LOOK -> now - thoughtAt > 350
+        Phase.STEP -> now - thoughtAt > 900
+        Phase.GUIDE -> now - thoughtAt > 3500
+        Phase.READY -> now - thoughtAt > 2500
+        Phase.ZOOM -> false
+    }
+
+    /** 看完了。 */
+    fun advise(a: Advice, now: Long) {
+        if (!thinking) return          // 中途重置过，这次的结果作废
+        thinking = false
+        thoughtAt = now
+        val old = plan
+        if (old != null && phase != Phase.STEP) {
+            // 已经在带了：只有来了新主角、或者好很多，才改主意，免得圆点跳来跳去
+            val fresh = place(a, now)
+            val moved = hypot(fresh.x - shift.x(old.x, old.y), fresh.y - shift.y(old.x, old.y))
+            val same = sameHero(a, old.advice) && (a.step != null || a.good || moved < .1f || a.gain < .4f)
+            if (same) return
+        }
+        val since = if (old != null && a.step != null && old.advice.step == a.step) old.since else now
+        if (old != null) tracker.rebase(shift)      // 起点换成看画面的那一刻
+        plan = place(a, since)
+        if (a.step != null && now - since > 5000) skip = a.step
+        phase = when {
+            a.step != null && a.step != skip -> Phase.STEP
+            a.good || a.frame == Box.FULL -> Phase.READY
+            else -> Phase.GUIDE
+        }
+        alignedFrom = 0
+        lostFrom = 0
+        words = ""
+    }
+
+    private fun sameHero(a: Advice, b: Advice) = a.scene.heroes.isEmpty() == b.scene.heroes.isEmpty() && (a.scene.box == null) == (b.scene.box == null)
+
+    private fun place(a: Advice, since: Long): Plan {
+        val f = a.frame
+        val t = turnedThen
+        return Plan(a, t, cx(toView(f.cx, f.cy, t).first), cy(toView(f.cx, f.cy, t).second),
+            listOf(f.x1 to f.y1, f.x2 to f.y1, f.x2 to f.y2, f.x1 to f.y2).map { (x, y) -> toView(x, y, t).let { cx(it.first) to cy(it.second) } }, since)
+    }
+
+    private fun follow(p: Plan, now: Long, hold: Hold, zoom: Float) {
+        val m = tracker.total
+        val off = hypot(m.x(p.x, p.y), m.y(p.x, p.y))
+        if (tracker.trust >= Tracker.LOST) lostFrom = 0 else if (lostFrom == 0L) lostFrom = now
+        val lost = if (lostFrom == 0L) 0 else now - lostFrom
+        val gone = off > .62f || hold.turned != p.turned || lost > 1200 && off > .2f || lost > 8000
+        when (phase) {
+            Phase.GUIDE -> {
+                if (gone) return again(now)
+                if (off < NEAR && hold.speed < 20) { if (alignedFrom == 0L) alignedFrom = now } else alignedFrom = 0
+                if (alignedFrom > 0 && now - alignedFrom >= 180) {
+                    tick()
+                    if (home == 0f) home = zoom
+                    val more = min(p.advice.zoom / m.scale, home * MOST / zoom)
+                    if (more > 1.04f) { zoomTo(zoom * more); zoomFrom = now; phase = Phase.ZOOM } else phase = Phase.READY
+                    thoughtAt = now
+                }
+            }
+            Phase.ZOOM -> if (now - zoomFrom > 700) { phase = Phase.READY; thoughtAt = now }
+            Phase.READY -> when {
+                gone -> again(now)
+                p.advice.good || p.advice.frame == Box.FULL -> if (off > .1f) again(now)
+                off > AWAY * max(1f, p.advice.zoom) -> { phase = Phase.GUIDE; alignedFrom = 0 }
+            }
+            else -> {}
+        }
+    }
+
+    /** 换场景了：把自动拉近的还原，重新看。 */
+    private fun again(now: Long) {
+        if (home > 0) zoomTo(home)
+        home = 0f
+        thoughtAt = now + 350
+        plan = null
+        phase = Phase.LOOK
+        began = false
+        alignedFrom = 0
+        skip = null
+    }
+
+    private fun show(now: Long, hold: Hold): Cue {
+        val p = plan ?: return Cue(Phase.LOOK, if (thinking || steadyFrom > 0) "拿稳，我看看" else HELLO)
+        val m = tracker.total
+        fun at(x: Float, y: Float) = m.x(x, y) * long / w + .5f to m.y(x, y) * long / h + .5f
+        val dot = at(p.x, p.y)
+        val corners = p.corners.map { at(it.first, it.second) }
+        val why = Say.why(p.advice).first().let { if (phase == Phase.READY) it.done else it.tip }
+        return when (phase) {
+            Phase.GUIDE -> Cue(phase, say(direction(m.x(p.x, p.y), m.y(p.x, p.y), hold.turned), now), why, dot, corners)
+            Phase.ZOOM -> Cue(phase, "对准了，拿稳", why, dot, corners)
+            Phase.STEP -> Cue(phase, Say.step(p.advice), if (p.advice.step == Step.BACK) "退不了也没事，等一下我换个拍法" else "走近比放大更清楚", step = p.advice.step)
+            Phase.READY -> {
+                val s = p.advice.scene
+                when {
+                    abs(hold.lean) in 2.5f..15f -> Cue(phase, if (hold.lean > 0) "手机往左转正一点" else "手机往右转正一点", "画面有点歪", dot)
+                    s.kind == Kind.PERSON && s.hero.full && s.hero.box.h > .45f && hold.down > 12 -> Cue(phase, "好，按快门", "蹲低一点拍，人更显高", dot)
+                    p.advice.good -> Cue(phase, "这样就很好，直接拍", why)
+                    else -> Cue(phase, "好，按快门", why, dot)
+                }
+            }
+            Phase.LOOK -> Cue(phase, "拿稳，我看看")
+        }
+    }
+
+    /** 提示语至少停 0.6 秒，不闪来闪去。 */
+    private fun say(s: String, now: Long): String {
+        if (s != words && (words == "" || now - wordsAt > 600)) { words = s; wordsAt = now }
+        return words
+    }
+
+    /** 圆点在哪边，就让手机往哪边移。横着拿时按人看到的方向说。 */
+    private fun direction(x: Float, y: Float, turned: Int): String {
+        val (dx, dy) = when (turned) { 90 -> -y to x; 180 -> -x to -y; 270 -> y to -x; else -> x to y }
+        val side = if (abs(dx) * 2.2f < abs(dy)) "" else if (dx > 0) "右" else "左"
+        val up = if (abs(dy) * 2.2f < abs(dx)) "" else if (dy > 0) "下" else "上"
+        return if (hypot(dx, dy) < .09f) "再往$side${up}一点点" else "手机往$side${up}移"
+    }
+
+    private val long get() = max(w, h).toFloat()
+    private fun cx(vx: Float) = (vx - .5f) * w / long
+    private fun cy(vy: Float) = (vy - .5f) * h / long
+
+    companion object {
+        private const val HELLO = "对着想拍的，停一下"
+        /** 最多自动拉近几倍，再多就糊了，不如走近。 */
+        private const val MOST = 2.2f
+        /** 圆点离中心多近算对准、多远算又跑偏了（画面长边为 1）。 */
+        private const val NEAR = .035f
+        private const val AWAY = .075f
+
+        /** 摆正后的画面坐标 → 手机竖着时的取景坐标。 */
+        fun toView(u: Float, v: Float, turned: Int): Pair<Float, Float> = when (turned) {
+            90 -> v to 1 - u
+            180 -> 1 - u to 1 - v
+            270 -> 1 - v to u
+            else -> u to v
+        }
+    }
+}

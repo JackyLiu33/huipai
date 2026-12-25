@@ -1,0 +1,64 @@
+# 自动驾驶：像真人一样转动模拟手机，跟着 App 的圆点走。用模拟器的 gRPC 接口控制手机姿态。
+import os, re, subprocess, sys, threading, time, glob
+SDK = os.environ.get('ANDROID_HOME', '')
+proto = next(iter(glob.glob(SDK + '/emulator/lib/emulator_controller.proto')), None)
+os.makedirs('/tmp/pb', exist_ok=True)
+subprocess.run([sys.executable, '-m', 'grpc_tools.protoc', '-I' + os.path.dirname(proto), '--python_out=/tmp/pb', '--grpc_python_out=/tmp/pb', proto], check=True)
+sys.path.insert(0, '/tmp/pb')
+import grpc, emulator_controller_pb2 as pb, emulator_controller_pb2_grpc as rpc
+em = rpc.EmulatorControllerStub(grpc.insecure_channel('localhost:8554'))
+ROT = pb.PhysicalModelValue.PhysicalType.Value('ROTATION')
+pose = [0.0, 0.0, 0.0]
+def hold(p):
+    pose[:] = p
+    em.setPhysicalModel(pb.PhysicalModelValue(target=ROT, value=pb.ParameterValue(data=list(p))))
+def glide(to, sec=1.0):
+    a = list(pose); n = max(1, int(sec * 30))
+    for i in range(1, n + 1):
+        k = i / n; k = k * k * (3 - 2 * k); hold([x + (y - x) * k for x, y in zip(a, to)]); time.sleep(1 / 30)
+def shot(name):
+    d = subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout; open('/tmp/s.png', 'wb').write(d)
+    from PIL import Image; Image.open('/tmp/s.png').convert('RGB').resize((540, 1200)).save(f'/tmp/shots/{name}.jpg', quality=85)
+sh = lambda *a: subprocess.run(['adb', 'shell', *a], capture_output=True, text=True).stdout
+last = {}
+def listen():
+    p = subprocess.Popen(['adb', 'logcat', '-v', 'raw', '-T', '1', '-s', 'Huipai:D'], stdout=subprocess.PIPE, text=True, errors='replace')
+    for l in p.stdout:
+        m = re.search(r'phase=(\S+) dot=(\S+?),(\S+)', l)
+        if m: last.update(phase=m[1], x=None if m[2] == 'null' else float(m[2]), y=None if m[3] == 'null' else float(m[3]), raw=l.strip(), at=time.time(), n=last.get('n', 0) + 1)
+threading.Thread(target=listen, daemon=True).start()
+def tap_text(t):
+    sh('uiautomator', 'dump', '/data/local/tmp/ui.xml'); x = sh('cat', '/data/local/tmp/ui.xml')
+    for m in re.finditer(r'<node [^>]*>', x):
+        if f'text="{t}"' in m[0] or f'content-desc="{t}"' in m[0]:
+            a, b, c, d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', m[0]).groups()); sh('input', 'tap', str((a + c) // 2), str((b + d) // 2)); return True
+    print('没找到', t, re.findall(r'text="([^"]+)"', x)[:20]); return False
+def drive(limit, seen):
+    """跟着圆点走，直到可以拍。返回用了几秒；没走成返回 None。"""
+    t0 = time.time(); trace = []
+    while time.time() - t0 < limit:
+        s = dict(last); ph = s.get('phase')
+        if not trace or trace[-1][1] != ph: trace.append((round(time.time() - t0, 1), ph, (s.get('raw') or '')[-90:]))
+        if ph == 'GUIDE' and seen and not os.path.exists(f'/tmp/shots/{seen}.jpg'): shot(seen)
+        if ph in ('GUIDE', 'HELP_FAR', 'HELP_NEAR') and s.get('x') is not None:
+            dx, dy = max(-.8, min(.8, s['x'] - .5)), max(-.8, min(.8, s['y'] - .5))
+            # 圆点在右边 → 手机往右转（偏航角变小）；圆点在上面 → 手机往上抬
+            hold([pose[0] - dy * 2.6, pose[1] - dx * 2.6, pose[2]])
+        if ph in ('READY', 'HELP_READY'):
+            print('  '.join(f'{a}s {b}' for a, b, _ in trace)); print('   ', s.get('raw')); return time.time() - t0
+        time.sleep(1 / 30)
+    print('没走成：', trace[-6:]); return None
+if sys.argv[1] == 'live':
+    hold([-5, 0, 0]); time.sleep(1)
+    print(sh('am', 'start', '-W', '-n', 'app.huipai/.MainActivity')); time.sleep(8); print('第一条', last.get('raw'), '条数', last.get('n'))
+    n0, t0 = last.get('n', 0), time.time(); time.sleep(3); print('每秒帧数', round((last.get('n', 0) - n0) / (time.time() - t0), 1))
+    for i, (p, y) in enumerate([(-5, 0), (-5, 30), (0, 60), (-5, 90), (-10, 135), (-5, 180), (-5, -135), (-5, -90), (-5, -60), (-5, -30)]):
+        glide([p, y, 0], 1.0); time.sleep(.4); r = drive(9, f'2{i}-a-guide'); time.sleep(.6); shot(f'2{i}-b-{"ready" if r else "stuck"}'); print(f'朝向 {y}：', r and round(r, 1), '|', last.get('raw'))
+    glide([-5, 0, 12], .8); time.sleep(1); shot('2a-tilted'); print('歪着拿：', last.get('raw')); glide([-5, 0, 0], .5)
+    glide([-5, 0, 90], .8); time.sleep(3); shot('2b-landscape'); print('横着拿：', last.get('raw')); glide([-5, 0, 0], .8); time.sleep(2)
+    drive(8, ''); print('按快门', tap_text('拍照')); time.sleep(4.5); shot('2c-justshot'); tap_text('刚拍的'); time.sleep(1.5); shot('2d-review'); sh('input', 'keyevent', 'KEYCODE_BACK')
+    time.sleep(1); tap_text('更多'); time.sleep(1); shot('2e-more'); sh('input', 'keyevent', 'KEYCODE_BACK')
+else:
+    hold([-5, 20, 0]); time.sleep(1.5); tap_text('请人帮拍'); time.sleep(1.5); shot('41-set'); tap_text('定好了，交给对方'); time.sleep(1.5); shot('42-same')
+    glide([-5, 80, 0], .8); time.sleep(.5); shot('43-far'); print('转开以后', last.get('raw')); r = drive(12, ''); time.sleep(.3); shot('44-back'); print('找回来用了', r, last.get('raw'))
+    tap_text('拍照'); time.sleep(3); shot('45-taken'); sh('input', 'keyevent', 'KEYCODE_BACK')

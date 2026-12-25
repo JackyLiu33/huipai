@@ -1,0 +1,60 @@
+package app.huipai
+
+import android.graphics.Bitmap
+import android.net.Uri
+import app.huipai.brain.Advice
+import app.huipai.brain.Box
+import app.huipai.brain.Composer
+import app.huipai.brain.Say
+import app.huipai.brain.Why
+import app.huipai.brain.tiltOf
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** 一次对比：左边是原来的，右边是更好的。 */
+class Compare(
+    val uri: Uri,
+    /** 拍下来的那张。 */
+    val photo: Bitmap,
+    val title: String,
+    val before: Bitmap,
+    val beforeName: String,
+    /** 没有就说明原图已经很好。 */
+    val after: Bitmap?,
+    val afterName: String,
+    /** 毛病 → 下次怎么拍 */
+    val faults: List<Pair<String, String>>,
+    /** 好在哪 */
+    val points: List<String>,
+    /** 右边这张还没存，可以存成新照片。 */
+    val fix: Fix?,
+)
+
+/** 跟着圆点拍成了：开始时的画面，对比拍下来的照片。 */
+fun followed(uri: Uri, before: Bitmap, photo: Bitmap, why: List<Why>) =
+    Compare(uri, photo, why.first().done, before, "一开始", photo, "照着拍", emptyList(), why.map { it.done }.distinct().take(3), null)
+
+/** 看一张拍好的照片：有什么毛病、怎么裁更好。 */
+fun Composer.judge(uri: Uri, photo: Bitmap): Compare {
+    val tilt = tiltOf(photo.img())
+    val level = Photos.level(photo, tilt)
+    val a = advise(level.img(), live = false)
+    val whys = Say.why(a)
+    val faults = buildList {
+        if (tilt != 0f) add("画面歪了约 ${abs(tilt).roundToInt()} 度" to "按快门前看一眼中间那条水平线")
+        addAll(a.faults.map { Say.fault(it, a.scene) })
+    }
+    val better = tilt != 0f || a.frame != Box.FULL
+    return Compare(
+        uri, photo, title(a, tilt), photo, "原图", if (better) Photos.crop(level, a.frame) else null, "建议",
+        faults.take(3), if (better || a.good) whys.map { if (a.good) it.tip else it.done }.distinct().take(3) else emptyList(),
+        if (better) Fix(tilt, a.frame) else null,
+    )
+}
+
+private fun title(a: Advice, tilt: Float) = when {
+    a.frame != Box.FULL -> Say.why(a).first().tip
+    tilt != 0f -> "转正就好看了"
+    a.good -> "这张构图很好"
+    else -> Say.fault(a.faults.first(), a.scene).first
+}
