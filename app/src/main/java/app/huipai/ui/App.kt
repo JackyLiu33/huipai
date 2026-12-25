@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -59,9 +60,13 @@ fun App(studio: Studio, shared: Uri?, taken: () -> Unit) {
     val open = { c: Compare -> review = c; reviewing = true }
     var busy by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     fun diagnose(uri: Uri) {
         busy = true
-        studio.judge(uri) { open(it); busy = false }
+        studio.judge(uri) {
+            busy = false
+            if (it != null) open(it) else Toast.makeText(context, "这张照片读不了，换一张试试", Toast.LENGTH_LONG).show()
+        }
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) diagnose(it) }
     val choose = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }

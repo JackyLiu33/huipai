@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
@@ -83,7 +84,7 @@ fun Overlay(cue: () -> Cue, lean: () -> Float, turned: () -> Int, modifier: Modi
         ease.step(t, c, size)
         val age = (t - ease.since) / 1e9f
         thirds(.16f * ease.guide)
-        if (c.phase == Phase.GUIDE || c.phase == Phase.ZOOM) brackets(ease.corners, C.amber.copy(alpha = .85f))
+        if (c.phase == Phase.GUIDE || c.phase == Phase.ZOOM) clipRect { brackets(ease.corners, C.amber.copy(alpha = .85f)) }
         when (c.phase) {
             Phase.STEP -> chevrons(c.step == Step.BACK, t)
             Phase.LOOK -> ring(Color.White.copy(alpha = .55f), 2.dp.toPx()).also { searching(t) }

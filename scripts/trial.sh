@@ -33,8 +33,8 @@ for f in person coffee rocket; do
   adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/$f.jpg > /dev/null; sleep 2
   ID=$(adb shell content query --uri content://media/external/images/media --projection _id --where "_display_name=\'$f.jpg\'" | grep -oE "_id=[0-9]+" | tail -1 | cut -d= -f2)
   echo "$f id=$ID"
-  adb shell am start -W -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/$ID --grant-read-uri-permission -n $PKG/.MainActivity > /dev/null
-  sleep 7; shot 3$i-$f
+  adb shell am start -W -a android.intent.action.SEND -d content://media/external/images/media/$ID -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/$ID --grant-read-uri-permission -n $PKG/.MainActivity > /dev/null
+  for k in $(seq 1 25); do sleep 1; adb shell uiautomator dump /data/local/tmp/u.xml >/dev/null 2>&1; adb shell cat /data/local/tmp/u.xml | grep -q 再看一张旧照 && break; done; sleep 1; shot 3$i-$f
   adb shell input keyevent KEYCODE_BACK; sleep 1
 done
 

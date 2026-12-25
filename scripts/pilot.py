@@ -34,31 +34,31 @@ def tap_text(t):
             a, b, c, d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', m[0]).groups()); sh('input', 'tap', str((a + c) // 2), str((b + d) // 2)); return True
     print('没找到', t, re.findall(r'text="([^"]+)"', x)[:20]); return False
 def drive(limit, seen):
-    """跟着圆点走，直到可以拍。返回用了几秒；没走成返回 None。"""
-    t0 = time.time(); trace = []
+    """跟着圆点走，直到可以拍。模拟手机很慢（一秒两三帧），所以每来一帧新的才动一步。返回用了几秒；没走成返回 None。"""
+    t0 = time.time(); trace = []; n = last.get('n', 0)
     while time.time() - t0 < limit:
-        s = dict(last); ph = s.get('phase')
-        if not trace or trace[-1][1] != ph: trace.append((round(time.time() - t0, 1), ph, (s.get('raw') or '')[-90:]))
+        if last.get('n', 0) == n: time.sleep(.02); continue
+        s = dict(last); n = s['n']; ph = s['phase']
+        if not trace or trace[-1][1] != ph: trace.append((round(time.time() - t0, 1), ph, s['raw'][-90:]))
         if ph == 'GUIDE' and seen and not os.path.exists(f'/tmp/shots/{seen}.jpg'): shot(seen)
         if ph in ('GUIDE', 'HELP_FAR', 'HELP_NEAR') and s.get('x') is not None:
-            dx, dy = max(-.8, min(.8, s['x'] - .5)), max(-.8, min(.8, s['y'] - .5))
+            dx, dy = max(-.7, min(.7, s['x'] - .5)), max(-.7, min(.7, s['y'] - .5))
             # 圆点在右边 → 手机往右转（偏航角变小）；圆点在上面 → 手机往上抬
-            hold([pose[0] - dy * 2.6, pose[1] - dx * 2.6, pose[2]])
+            hold([pose[0] - dy * 22, pose[1] - dx * 16, pose[2]])
         if ph in ('READY', 'HELP_READY'):
-            print('  '.join(f'{a}s {b}' for a, b, _ in trace)); print('   ', s.get('raw')); return time.time() - t0
-        time.sleep(1 / 30)
-    print('没走成：', trace[-6:]); return None
+            print('   走法 ', '  '.join(f'{a}s {b}' for a, b, _ in trace)); return time.time() - t0
+    print('   没走成', trace[-6:]); return None
 if sys.argv[1] == 'live':
     hold([-5, 0, 0]); time.sleep(1)
     print(sh('am', 'start', '-W', '-n', 'app.huipai/.MainActivity')); time.sleep(8); print('第一条', last.get('raw'), '条数', last.get('n'))
     n0, t0 = last.get('n', 0), time.time(); time.sleep(3); print('每秒帧数', round((last.get('n', 0) - n0) / (time.time() - t0), 1))
-    for i, (p, y) in enumerate([(-5, 0), (-5, 30), (0, 60), (-5, 90), (-10, 135), (-5, 180), (-5, -135), (-5, -90), (-5, -60), (-5, -30)]):
-        glide([p, y, 0], 1.0); time.sleep(.4); r = drive(9, f'2{i}-a-guide'); time.sleep(.6); shot(f'2{i}-b-{"ready" if r else "stuck"}'); print(f'朝向 {y}：', r and round(r, 1), '|', last.get('raw'))
+    for i, (p, y) in enumerate([(-5, 0), (-12, 38), (2, 70), (-5, -40)]):
+        glide([p, y, 0], 1.0); time.sleep(.4); r = drive(45, f'2{i}-a-guide'); time.sleep(.6); shot(f'2{i}-b-{"ready" if r else "stuck"}'); print(f'朝向 {y}：', r and round(r, 1), '|', last.get('raw'))
     glide([-5, 0, 12], .8); time.sleep(1); shot('2a-tilted'); print('歪着拿：', last.get('raw')); glide([-5, 0, 0], .5)
-    glide([-5, 0, 90], .8); time.sleep(3); shot('2b-landscape'); print('横着拿：', last.get('raw')); glide([-5, 0, 0], .8); time.sleep(2)
-    drive(8, ''); print('按快门', tap_text('拍照')); time.sleep(4.5); shot('2c-justshot'); tap_text('刚拍的'); time.sleep(1.5); shot('2d-review'); sh('input', 'keyevent', 'KEYCODE_BACK')
+    glide([-5, 0, 90], .8); r = drive(25, ''); shot('2b-landscape'); print('横着拿：', last.get('raw')); glide([-5, 0, 0], .8); time.sleep(2)
+    drive(40, ''); print('按快门', tap_text('拍照')); [time.sleep(1) for _ in range(20) if '点开看' not in sh('sh', '-c', 'uiautomator dump /data/local/tmp/ui.xml >/dev/null; cat /data/local/tmp/ui.xml')]; shot('2c-justshot'); tap_text('刚拍的'); time.sleep(1.5); shot('2d-review'); sh('input', 'keyevent', 'KEYCODE_BACK')
     time.sleep(1); tap_text('更多'); time.sleep(1); shot('2e-more'); sh('input', 'keyevent', 'KEYCODE_BACK')
 else:
     hold([-5, 20, 0]); time.sleep(1.5); tap_text('请人帮拍'); time.sleep(1.5); shot('41-set'); tap_text('定好了，交给对方'); time.sleep(1.5); shot('42-same')
-    glide([-5, 80, 0], .8); time.sleep(.5); shot('43-far'); print('转开以后', last.get('raw')); r = drive(12, ''); time.sleep(.3); shot('44-back'); print('找回来用了', r, last.get('raw'))
-    tap_text('拍照'); time.sleep(3); shot('45-taken'); sh('input', 'keyevent', 'KEYCODE_BACK')
+    glide([-5, 80, 0], .8); time.sleep(.5); shot('43-far'); print('转开以后', last.get('raw')); r = drive(40, ''); time.sleep(.3); shot('44-back'); print('找回来用了', r, last.get('raw'))
+    tap_text('拍照'); time.sleep(5); shot('45-taken'); sh('input', 'keyevent', 'KEYCODE_BACK')

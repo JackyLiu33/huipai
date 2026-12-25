@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -48,7 +49,7 @@ fun HelpOverlay(studio: Studio, who: Who, onWho: (Who) -> Unit) {
             return Offset(p.first * size.width, p.second * size.height)
         }
         thirds(.16f)
-        figure(place(who.x, who.foot - who.tall), place(who.x, who.foot), who.turned, if (relay?.stage == Relay.Stage.READY) C.green else C.amber)
+        clipRect { figure(place(who.x, who.foot - who.tall), place(who.x, who.foot), who.turned, if (relay?.stage == Relay.Stage.READY) C.green else C.amber) }
         if (relay != null) follow(relay.at(.5f, .5f), relay.stage == Relay.Stage.READY, t)
         roundCorners()
     }

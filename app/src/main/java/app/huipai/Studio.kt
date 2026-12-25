@@ -46,6 +46,7 @@ import app.huipai.track.Coach
 import app.huipai.track.Cue
 import app.huipai.track.Phase
 import app.huipai.track.Relay
+import java.io.IOException
 import java.util.concurrent.Executors
 import kotlin.math.exp
 import kotlin.math.ln
@@ -277,9 +278,15 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         )
     }
 
-    /** 诊断一张旧照片。 */
-    fun judge(uri: Uri, done: (Compare) -> Unit) = brain.execute {
-        val c = composer.judge(uri, Photos.load(act, uri, 1600))
+    /** 诊断一张旧照片。别的 App 分享来的照片可能不让读、或者是坏的，那就给 null。 */
+    fun judge(uri: Uri, done: (Compare?) -> Unit) = brain.execute {
+        val c = try {
+            composer.judge(uri, Photos.load(act, uri, 1600))
+        } catch (e: IOException) {
+            null
+        } catch (e: SecurityException) {
+            null
+        }
         act.runOnUiThread { done(c) }
     }
 

@@ -56,6 +56,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -123,9 +125,10 @@ fun Shoot(studio: Studio, onDiagnose: () -> Unit, onReview: (Compare) -> Unit, o
 
         if (help == Help.SET) BigButton("定好了，交给对方", Modifier.padding(start = 28.dp, end = 28.dp, bottom = 34.dp), onClick = studio::helpPin)
         else Row(Modifier.fillMaxWidth().padding(start = 26.dp, end = 26.dp, bottom = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Side("刚拍的", angle, { studio.last?.let(onReview) }) {
-                val p = studio.last?.photo
-                if (p != null) Image(remember(p) { p.asImageBitmap() }, "刚拍的", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            val last = studio.last
+            if (last == null) Spacer(Modifier.width(72.dp))
+            else Side("刚拍的", angle, { onReview(last) }) {
+                Image(remember(last) { last.photo.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             val ready by remember { derivedStateOf { if (studio.help == Help.GO) { studio.beat; studio.relay?.stage == Relay.Stage.READY } else studio.coaching && studio.cue.phase == Phase.READY } }
             Shutter(ready, studio.shooting, studio::shoot)
@@ -196,8 +199,10 @@ private fun Lenses(studio: Studio, angle: Float, modifier: Modifier) {
 }
 
 @Composable
-private fun Side(name: String, angle: Float, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) = Column(Modifier.width(72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-    Box(Modifier.size(54.dp).rotate(angle).clip(RoundedCornerShape(16.dp)).background(C.raised).clickable(onClickLabel = name, onClick = onClick), Alignment.Center, content = content)
+private fun Side(name: String, angle: Float, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) = Column(
+    Modifier.width(72.dp).clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally,
+) {
+    Box(Modifier.size(54.dp).rotate(angle).clip(RoundedCornerShape(16.dp)).background(C.raised), Alignment.Center, content = content)
     T(name, 12, Modifier.padding(top = 5.dp), C.dim)
 }
 
@@ -213,7 +218,7 @@ private fun Shutter(ready: Boolean, busy: Boolean, onClick: () -> Unit) {
         Canvas(Modifier.fillMaxSize()) {
             if (ready) { val k = now() / 1e9f % 1.4f / 1.4f; drawCircle(C.green.copy(alpha = .5f * (1 - k)), size.minDimension / 2 * (.92f + .22f * k)) }
         }
-        Box(Modifier.size(78.dp).clip(CircleShape).background(Color.Black).border(4.dp, ring, CircleShape).clickable(touch, null, onClickLabel = "拍照", onClick = onClick), Alignment.Center) {
+        Box(Modifier.size(78.dp).clip(CircleShape).background(Color.Black).border(4.dp, ring, CircleShape).clickable(touch, null, onClick = onClick).semantics { contentDescription = "拍照" }, Alignment.Center) {
             Box(Modifier.size(62.dp).scale(inner).clip(CircleShape).background(Color.White))
         }
     }
