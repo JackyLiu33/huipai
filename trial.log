@@ -1,0 +1,54 @@
+Performing Streamed Install
+Success
+== 1. 第一次打开
+Status: ok
+TotalTime: 2513
+== 2. 跟着圆点走
+Starting: Intent { cmp=app.huipai/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: app.huipai/.MainActivity
+TotalTime: 2679
+WaitTime: 2687
+Complete
+
+第一条 phase=LOOK dot=null,null zoom=1.0 lean=0.024552975 speed=0.0 trust=1.0 agree=0.5 gain=1.0 hero=null title=拿稳，我看看｜圆点一亮，就用圆环去套住它 条数 2
+每秒帧数 1.0
+   走法  0.3s LOOK  13.1s GUIDE  27.4s ZOOM  28.7s READY
+朝向 0： 28.7 | phase=READY dot=0.50694394,0.49264848 zoom=1.0 lean=-0.12485992 speed=2.8E-45 trust=0.7065321 agree=0.5499618 gain=1.7864286 hero=主角@0.5703125,0.40625 title=好，按快门｜下面不空了，画面更饱满
+   走法  0.1s LOOK  13.7s READY
+朝向 38： 13.7 | phase=READY dot=null,null zoom=1.0 lean=0.04823231 speed=2.8E-45 trust=0.99637496 agree=0.6717554 gain=1.9687655 hero=主角@0.6203125,0.2875 title=这样就很好，直接拍｜画面很匀称
+   走法  0.1s LOOK  11.4s READY
+朝向 70： 11.4 | phase=READY dot=null,null zoom=1.0 lean=0.043763205 speed=2.8E-45 trust=0.98274153 agree=0.73409456 gain=2.4871159 hero=沙发@0.5,0.76909256 title=这样就很好，直接拍｜沙发在正中间，很醒目
+   走法  0.0s LOOK  13.2s GUIDE  26.8s READY
+朝向 -40： 26.8 | phase=READY dot=0.49019682,0.50073713 zoom=1.0 lean=0.040231038 speed=2.8E-45 trust=0.6278674 agree=0.78541917 gain=2.327666 hero=主角@0.1453125,0.5375 title=好，按快门｜主角拍全了
+歪着拿： phase=LOOK dot=null,null zoom=1.0 lean=-11.931221 speed=2.8E-45 trust=0.9617709 agree=0.78541917 gain=2.327666 hero=null title=拿稳，我看看｜想拍哪个，就点一下哪个
+   走法  0.4s LOOK  12.7s STEP  20.6s GUIDE  21.1s ZOOM  22.0s READY
+横着拿： phase=READY dot=0.5043079,0.5002554 zoom=1.0 lean=-0.12458564 speed=2.8E-45 trust=0.84767747 agree=0.78541917 gain=2.327666 hero=主角@0.5578125,0.353125 title=好，按快门｜画面更紧凑了
+   走法  0.1s LOOK  4.7s GUIDE  5.4s ZOOM  6.2s READY
+按快门 True
+点了以后 phase=READY dot=null,null zoom=1.0 lean=-0.12517998 speed=2.8E-45 trust=0.8217559 agree=0.8246038 gain=2.175863 hero=它@0.29943356,0.69874275 title=这样就很好，直接拍｜它在左边三分之一，位置刚好
+   走法  4.0s READY
+照点的拍： 4.025267601013184 phase=READY dot=null,null zoom=1.0 lean=-0.097782806 speed=2.8E-45 trust=0.7605342 agree=0.84063506 gain=1.9833803 hero=它@0.29943356,0.69874275 title=这样就很好，直接拍｜它在左边三分之一，位置刚好
+   走法  0.1s LOOK  12.7s READY
+拍完转开： 12.724482536315918 phase=READY dot=null,null zoom=1.0 lean=-0.13797586 speed=2.8E-45 trust=0.98521656 agree=0.91511303 gain=2.0787785 hero=它@0.741924,0.6483488 title=这样就很好，直接拍｜它在右边三分之一，位置刚好
+人像 3.6 米 phase=READY dot=null,null zoom=1.0 lean=-0.054455563 speed=2.8E-45 trust=0.9843631 agree=0.91511303 gain=2.0787785 hero=人@0.40122485,0.49013448 title=这样就很好，直接拍｜人在左边三分之一，留白刚好
+   走法  4.0s READY
+    4.015753507614136 phase=READY dot=null,null zoom=1.0 lean=-0.034922212 speed=2.8E-45 trust=0.9941134 agree=0.91511303 gain=2.0787785 hero=人@0.40122485,0.49013448 title=这样就很好，直接拍｜人在左边三分之一，留白刚好
+人像 1.7 米 phase=GUIDE dot=0.56221175,0.4353774 zoom=1.0 lean=-0.09400551 speed=2.8E-45 trust=0.9811463 agree=0.91511303 gain=2.0787785 hero=人@0.35979632,0.43028316 title=再往右上一点点｜人太贴边了，往里挪一点
+   走法  0.2s GUIDE  12.8s ZOOM  13.6s READY
+    13.56738543510437 phase=READY dot=0.510384,0.48907202 zoom=1.0 lean=-0.03282312 speed=2.8E-45 trust=0.77906305 agree=0.93101233 gain=2.0585134 hero=人@0.35979632,0.43028316 title=好，按快门｜人离开了边缘，不挤了
+== 3. 旧照诊断
+scripts/photos/person.jpg: 1 file pushed, 0 skipped. 1.5 MB/s (85684 bytes in 0.055s)
+person id=1000000021
+scripts/photos/coffee.jpg: 1 file pushed, 0 skipped. 91.7 MB/s (65153 bytes in 0.001s)
+coffee id=1000000022
+scripts/photos/rocket.jpg: 1 file pushed, 0 skipped. 25.9 MB/s (31500 bytes in 0.001s)
+rocket id=1000000023
+== 4. 请人帮拍
+转开以后 phase=HELP_FAR dot=1.3928725,0.5320697 scale=1.0 roll=4.457646
+   走法  0.1s HELP_FAR  0.8s HELP_NEAR  1.5s HELP_READY
+找回来用了 1.4850587844848633 phase=HELP_READY dot=0.437971,0.48389375 scale=1.0000257 roll=-0.78633696
+== 有没有崩溃
+           TOTAL PSS:   768757            TOTAL RSS:   884884       TOTAL SWAP PSS:      409
+没有崩溃

@@ -1,0 +1,6 @@
+package: app.huipai
+uses-permission: name='android.permission.CAMERA'
+uses-permission: name='android.permission.VIBRATE'
+permission: app.huipai.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='app.huipai.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+-rw-r--r-- 1 runner runner 49375408 Dec 25 19:07 app/build/outputs/apk/release/app-release-unsigned.apk
