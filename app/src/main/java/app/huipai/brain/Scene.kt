@@ -79,7 +79,7 @@ class Scene(
     val people: List<Person>,
     /** 主角的框；风景没有。 */
     val box: Box?,
-    /** 主角的位置说得准。靠“显眼”猜出来、重心又偏在框的一边的，就别说它在正中间还是三分之一。 */
+    /** 主角的位置说得准。靠“显眼”猜出来的，太宽、重心又偏的，可能是两样东西，就别说它在正中间还是三分之一。 */
     val sure: Boolean,
     /** 主角连同他骑的、拿的东西，裁的时候要保全。 */
     val keep: Box?,
@@ -143,7 +143,7 @@ class Scene(
             } else {
                 val part = glance!!.standout(im.aspect, pick)
                 box = part?.box
-                sure = part != null && abs(part.x - part.box.cx) < .04f
+                sure = part != null && part.box.w < .45f && abs(part.x - part.box.cx) < .04f
                 kind = if (box == null) Kind.SCENERY else Kind.OBJECT
             }
             return Scene(im.aspect, kind, name, heroes, people, box, sure, keep ?: box, horizon(im), edges)

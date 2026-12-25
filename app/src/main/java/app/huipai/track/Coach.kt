@@ -301,6 +301,7 @@ class Coach(
                     abs(hold.lean) in 2.5f..15f -> Cue(Phase.GUIDE, if (hold.lean > 0) "手机往左转正一点" else "手机往右转正一点", "画面有点歪，黄线对齐白线就正了", dot.takeIf { !p.advice.good })
                     s.kind == Kind.PERSON && s.hero.full && s.hero.box.h > .45f && hold.down > 12 -> Cue(phase, "好，按快门", "蹲低一点拍，人更显高", dot)
                     p.advice.good -> Cue(phase, "这样就很好，直接拍", why)
+                    p.advice.frame == Box.FULL -> Cue(phase, "可以拍，还能更好", why)         // 有毛病，但光挪手机帮不上
                     else -> Cue(phase, "好，按快门", why, dot)
                 }
             }
