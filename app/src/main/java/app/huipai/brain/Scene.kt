@@ -46,6 +46,9 @@ class Person(val box: Box, val score: Float, private val kp: Array<FloatArray>?,
         }
     }
 
+    /** 正对着镜头，像是在摆姿势。 */
+    val facing = eyes.size == 2 && abs(gaze) < .8f
+
     /** 从头到脚都在画面里。 */
     val full = ankles.isNotEmpty() && ankles.maxOf { it[1] } < .985f
 
@@ -87,24 +90,37 @@ class Scene(
     companion object {
         const val GRID = 96
 
-        fun of(im: Img, models: Models): Scene {
+        /** @param pick 人点了画面上哪里：就拍那个 */
+        fun of(im: Img, models: Models, pick: Pair<Float, Float>? = null): Scene {
             val things = models.things(im)
             val people = people(models.bodies(im), things, im.aspect)
-            val big = people.firstOrNull()
-            val crowd = people.size >= 8 && people.maxOf { it.box.area } < .03f
-            var heroes = if (big == null || crowd || big.box.area < .003f) emptyList() else people.filter {
-                it.box.area >= .3f * big.box.area && weight(it.box, it.score) >= .5f * weight(big.box, big.score)
+            val known = things.filter { Names.interest(it.label) > 0 }
+            fun pull(t: Thing) = weight(t.box, t.score) * Names.interest(t.label)
+            var glance: Glance? = null
+            var heroes = emptyList<Person>()
+            var found = emptyList<Thing>()
+            if (pick == null) {
+                heroes = posing(people)
+                val pet = known.filter { Names.isAnimal(it.label) && it.score > .6f }.maxByOrNull(::pull)
+                if (heroes.isEmpty()) {
+                    val g = Glance(models.focus(im)).also { glance = it }
+                    heroes = alike(people).takeIf { g.share(it.map(Person::box)) > .35f }.orEmpty()
+                    if (heroes.isEmpty()) found = noticed(known, g, ::pull)
+                } else if (pet != null && pull(pet) > 2.2f * heroes.maxOf { weight(it.box, it.score) }) {      // 动物比人抢眼得多
+                    heroes = emptyList()
+                    found = listOf(pet)
+                }
+            } else {
+                // 点了哪个人就拍哪个人；点的是合影里的一个，就还是拍大家
+                heroes = people.filter { pick in it.box }.minByOrNull { hypot((it.faceX - pick.first) * im.aspect, it.eyeY - pick.second) / it.head }
+                    ?.let { p -> posing(people).takeIf { p in it } ?: listOf(p) }.orEmpty()
+                if (heroes.isEmpty()) found = listOfNotNull(things.filter { it.label != 0 && it.box.area < .8f && pick in it.box }.minByOrNull { it.box.area })
+                if (heroes.isEmpty() && found.isEmpty()) glance = Glance(models.focus(im))
             }
-            val others = things.filter { it.label != 0 && it.score > if (it.box.area < .01f) .8f else .6f }
-                .filter { it.box.area < .8f || Names.isAnimal(it.label) }       // 占满画面的多半是墙面、桌面
-                .map { it to weight(it.box, it.score) * Names.interest(it.label) }.filter { it.second > .02f }.sortedByDescending { it.second }
-            val best = others.firstOrNull()
-            // 动物比人抢眼得多：主角是动物
-            if (best != null && heroes.isNotEmpty() && Names.isAnimal(best.first.label) && best.second > 2.2f * heroes.maxOf { weight(it.box, it.score) }) heroes = emptyList()
 
             val kind: Kind
-            var name = "主角"
-            var box: Box? = null
+            var name = if (pick == null) "主角" else "它"
+            val box: Box?
             var keep: Box? = null
             if (heroes.isNotEmpty()) {
                 kind = if (heroes.size == 1) Kind.PERSON else Kind.GROUP
@@ -112,20 +128,46 @@ class Scene(
                 box = heroes.map { it.box }.reduce(Box::union)
                 keep = things.filter { t -> t.score > .5f && Names.isGear(t.label) && heroes.any { it.box.inter(t.box) > .15f * min(t.box.area, it.box.area) } }
                     .fold(box) { a, t -> a.union(t.box) }
-            } else if (best != null) {
-                val t = best.first
-                val same = others.map { it.first }.filter { it.label == t.label && it.box.area > .35f * t.box.area }
-                box = if (same.size <= 4) same.map { it.box }.reduce(Box::union) else t.box
-                keep = box
+            } else if (found.isNotEmpty()) {
+                val t = found[0]
+                box = found.map { it.box }.reduce(Box::union)
                 kind = if (Names.isAnimal(t.label)) Kind.ANIMAL else if (Names.isFood(t.label)) Kind.FOOD else Kind.OBJECT
-                if (t.score > .8f) name = Names.of(t.label)
+                if (t.score > .8f) name = Names.of(t.label) ?: name
             } else {
-                box = standout(models.focus(im))
-                keep = box
+                box = glance!!.standout(im.aspect, pick)
                 kind = if (box == null) Kind.SCENERY else Kind.OBJECT
             }
-            return Scene(im.aspect, kind, name, heroes, people, box, keep, horizon(im), edges(im))
+            return Scene(im.aspect, kind, name, heroes, people, box, keep ?: box, horizon(im), edges(im))
         }
+
+        /** 摆好了要拍的人：够大，或者虽然远但正对着镜头。路过的、远处的不算。 */
+        private fun posing(people: List<Person>) = alike(people).takeIf { all -> all.any { it.box.h > .24f || it.facing && it.box.h > .1f } }.orEmpty()
+
+        /** 最抢眼的人，和跟他差不多抢眼的。一大片小人是人群，不算。 */
+        private fun alike(people: List<Person>): List<Person> {
+            val big = people.firstOrNull() ?: return emptyList()
+            if (people.size >= 8 && people.maxOf { it.box.area } < .03f) return emptyList()
+            return people.filter { it.box.area >= .3f * big.box.area && weight(it.box, it.score) >= .5f * weight(big.box, big.score) }
+        }
+
+        /**
+         * 认得的东西里谁是主角，同一种的几个算一起。
+         * 猫狗、一盘菜，够大就是；别的得真的显眼，楼前面停的车、墙角的椅子不算。
+         */
+        private fun noticed(known: List<Thing>, g: Glance, pull: (Thing) -> Float): List<Thing> =
+            known.filter { it.box.area > .003f && it.score > if (it.box.area < .01f || Names.isPlain(it.label)) .8f else .6f }.groupBy { it.label }.values.map { all ->
+                val best = all.maxBy(pull)
+                val same = all.filter { it.box.area > .35f * best.box.area }
+                (if (same.size in 2..4) listOf(best) + (same - best) else listOf(best)).let { it to g.share(it.map(Thing::box)) }
+            }.filter { (all, share) ->
+                val t = all[0]
+                val area = all.map { it.box.area }.sum()
+                share > .35f || when {
+                    Names.isAnimal(t.label) -> !g.blank && (area > .03f || area > .01f && t.score > .8f)
+                    Names.isDish(t.label) -> area > .04f && t.score > .7f
+                    else -> false
+                } || g.blank && t.score > .85f && area > .006f && !Names.isPlain(t.label)
+            }.maxByOrNull { (all, share) -> pull(all[0]) * (.3f + share) }?.first.orEmpty()
 
         /** 越大、越靠中间、越有把握，越像主角。 */
         private fun weight(b: Box, score: Float) = sqrt(b.area) * (1 - .6f * hypot(b.cx - .5f, b.cy - .5f)) * score
@@ -142,42 +184,12 @@ class Scene(
             }
             for (b in left) if (b.score > .6f && out.none { it.box.iou(b.box) > .4f } && things.none { it.label != 0 && it.score > .5f && it.box.iou(b.box) > .5f })
                 out += Person(b.box.clip(), b.score, b.kp, aspect)
+            // 搂在一起的人，框几乎重叠、把握也低，但脸清清楚楚在另一个地方：也是一个人
+            for (b in left) if (b.kp.take(3).all { it[2] > .8f } && out.all { hypot((it.faceX - b.kp[0][0]) * aspect, it.eyeY - b.kp[0][1]) > .4f * it.head })
+                out += Person(b.box.clip(), .8f, b.kp, aspect)
             // 电视、手机屏幕里的人不算
             return out.filter { p -> things.none { Names.isScreen(it.label) && p.box.inter(it.box) > .85f * p.box.area } }
                 .sortedByDescending { weight(it.box, it.score) }
-        }
-
-        /** 不认识的东西：从“显眼程度”图里找出一块集中的，太散或太满就当没有主角。 */
-        private fun standout(m: FloatArray): Box? {
-            val n = 320
-            val seen = BooleanArray(n * n) { m[it] <= .5f }
-            val stack = IntArray(n * n)
-            val parts = ArrayList<Pair<Int, Box>>()
-            var sum = 0f
-            var count = 0
-            for (i in m.indices) if (!seen[i]) {
-                var top = 0
-                var size = 0
-                var x1 = n; var y1 = n; var x2 = 0; var y2 = 0
-                stack[top++] = i
-                seen[i] = true
-                while (top > 0) {
-                    val p = stack[--top]
-                    val x = p % n
-                    val y = p / n
-                    size++; sum += m[p]; count++
-                    x1 = min(x1, x); x2 = max(x2, x + 1); y1 = min(y1, y); y2 = max(y2, y + 1)
-                    if (x > 0 && !seen[p - 1]) { seen[p - 1] = true; stack[top++] = p - 1 }
-                    if (x < n - 1 && !seen[p + 1]) { seen[p + 1] = true; stack[top++] = p + 1 }
-                    if (y > 0 && !seen[p - n]) { seen[p - n] = true; stack[top++] = p - n }
-                    if (y < n - 1 && !seen[p + n]) { seen[p + n] = true; stack[top++] = p + n }
-                }
-                parts += size to Box(x1 / 320f, y1 / 320f, x2 / 320f, y2 / 320f)
-            }
-            val big = parts.maxOfOrNull { it.first } ?: return null
-            val share = big / (n * n).toFloat()
-            val box = parts.filter { it.first > .3f * big }.map { it.second }.reduce(Box::union)
-            return box.takeIf { share > .004f && share < .6f && sum / count > .8f && it.area < .7f }
         }
 
         /**
@@ -235,20 +247,83 @@ class Scene(
     }
 }
 
+/** 一眼看过去什么最显眼：320×320，每个点 0..1。 */
+private class Glance(private val m: FloatArray) {
+    private class Part(val size: Int, val sure: Float, val box: Box)
+
+    private val n = 320
+    private val all = m.sumOf { if (it > .5f) it.toDouble() else 0.0 }.toFloat()
+
+    /** 没什么特别显眼的。 */
+    val blank get() = all < .004f * n * n
+
+    /** 显眼的部分有多少落在这几个框里。 */
+    fun share(boxes: List<Box>): Float {
+        var sum = 0f
+        for (i in m.indices) if (m[i] > .5f && boxes.any { it.has((i % n + .5f) / n, (i / n + .5f) / n) }) sum += m[i]
+        return sum / (all + 1)
+    }
+
+    /** 不认识的东西：找出最突出的一块。太散、太满、横贯画面的（山、湖、云）就当没有主角。 */
+    fun standout(aspect: Float, pick: Pair<Float, Float>?): Box? {
+        val seen = BooleanArray(n * n) { m[it] <= .5f }
+        val stack = IntArray(n * n)
+        val parts = ArrayList<Part>()
+        for (i in m.indices) if (!seen[i]) {
+            var top = 0
+            var size = 0
+            var sum = 0f
+            var x1 = n; var y1 = n; var x2 = 0; var y2 = 0
+            stack[top++] = i
+            seen[i] = true
+            while (top > 0) {
+                val p = stack[--top]
+                val x = p % n
+                val y = p / n
+                size++; sum += m[p]
+                x1 = min(x1, x); x2 = max(x2, x + 1); y1 = min(y1, y); y2 = max(y2, y + 1)
+                if (x > 0 && !seen[p - 1]) { seen[p - 1] = true; stack[top++] = p - 1 }
+                if (x < n - 1 && !seen[p + 1]) { seen[p + 1] = true; stack[top++] = p + 1 }
+                if (y > 0 && !seen[p - n]) { seen[p - n] = true; stack[top++] = p - n }
+                if (y < n - 1 && !seen[p + n]) { seen[p + n] = true; stack[top++] = p + n }
+            }
+            parts += Part(size, sum / size, Box(x1 / 320f, y1 / 320f, x2 / 320f, y2 / 320f))
+        }
+        if (pick != null) {
+            val near = Box(pick.first - .12f, pick.second - .12f * aspect, pick.first + .12f, pick.second + .12f * aspect).clip()
+            return parts.filter { pick in it.box && it.box.area < .7f }.maxByOrNull { it.size }?.box?.union(near) ?: near
+        }
+        val first = parts.maxByOrNull { it.size * (1 - .6f * hypot(it.box.cx - .5f, it.box.cy - .5f)) } ?: return null
+        if (first.sure < .8f || first.size < .004f * n * n) return null
+        // 挨得近的几块算一个（一排树、一束花），离得远的是别的东西
+        var box = first.box
+        val reach = .35f * sqrt(box.area)
+        val rest = parts.filter { it !== first && it.size > .3f * first.size }.toMutableList()
+        while (true) box = box.union((rest.find { it.box.gap(box) < reach } ?: break).also { rest -= it }.box)
+        fun across(b: Box) = b.area > .7f || b.w > .5f && (b.x1 < .015f || b.x2 > .985f) || b.w * aspect > 4.5f * b.h
+        return listOf(box, first.box).firstOrNull { !across(it) }
+    }
+}
+
 /** 80 种认得的东西里，哪些可能是主角、叫什么。 */
 object Names {
-    private val animals = mapOf(14 to "小鸟", 15 to "猫", 16 to "狗", 17 to "马", 18 to "羊", 19 to "牛", 20 to "大象", 21 to "熊", 22 to "斑马", 23 to "长颈鹿")
+    private val animals = mapOf(14 to "小鸟", 15 to "猫", 16 to "狗", 17 to "马", 18 to "羊", 19 to "牛", 20 to "大象", 22 to "斑马", 23 to "长颈鹿")
     private val foods = mapOf(39 to "瓶子", 40 to "酒杯", 41 to "杯子", 45 to "碗", 46 to "香蕉", 47 to "苹果", 48 to "三明治", 49 to "水果", 50 to "菜", 51 to "菜", 52 to "热狗", 53 to "披萨", 54 to "甜甜圈", 55 to "蛋糕")
     private val rides = mapOf(1 to "自行车", 2 to "车", 3 to "摩托车", 4 to "飞机", 5 to "巴士", 6 to "火车", 7 to "车", 8 to "船")
     private val objects = mapOf(9 to "红绿灯", 10 to "消防栓", 11 to "路牌", 13 to "长椅", 25 to "伞", 32 to "球", 33 to "风筝", 37 to "冲浪板", 56 to "椅子", 57 to "沙发", 58 to "植物", 63 to "电脑", 73 to "书", 74 to "钟", 75 to "花瓶", 77 to "玩偶")
     private val dull = setOf(9, 25, 32, 37, 39, 56, 57, 63, 73)
+    /** 街上、屋里到处都有，不显眼就不是主角。 */
+    private val plain = dull + setOf(1, 2, 3, 5, 6, 7, 10, 11, 13, 58)
     private val gear = setOf(1, 3, 15, 16, 17, 20, 25, 29, 30, 31, 32, 34, 36, 37, 38)
     private val names = animals + foods + rides + objects
 
-    fun of(label: Int) = names.getValue(label)
+    fun of(label: Int) = names[label]
     fun isAnimal(label: Int) = label in animals
     fun isFood(label: Int) = label in foods
+    /** 远处的树常被认成“菜”，不算。 */
+    fun isDish(label: Int) = label in foods && label != 50 && label != 51
     fun isGear(label: Int) = label in gear
+    fun isPlain(label: Int) = label in plain
     fun isScreen(label: Int) = label == 62 || label == 63 || label == 67
     fun interest(label: Int) = when (label) {
         in dull -> .3f

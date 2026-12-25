@@ -52,25 +52,27 @@ class Hold(
  */
 class Coach(
     /** 去看一眼当前画面，看完回调 [advise] */
-    private val think: () -> Unit,
+    private val think: (Look) -> Unit,
     private val zoomTo: (Float) -> Unit,
     /** 对准了，震一下 */
     private val tick: () -> Unit,
 ) {
+    /** 看一次画面。[pick] 是人点过的东西现在在哪（摆正后的画面 0..1）。 */
+    class Look(val pick: Pair<Float, Float>?)
+
     /** 正在跟着的建议：目标点、取景框角，都记在看画面那一刻的坐标里。 */
     class Plan(val advice: Advice, val turned: Int, val x: Float, val y: Float, val corners: List<Pair<Float, Float>>, val since: Long)
 
     private val tracker = Tracker()
-    /** 给内测脚本看的：跟得准不准、陀螺仪方向对不对。 */
-    val trace get() = "trust=${tracker.trust} agree=${tracker.agree}"
+    /** 给内测脚本看的：跟得准不准、陀螺仪方向对不对、主角是谁。 */
+    val trace get() = "trust=${tracker.trust} agree=${tracker.agree} gain=${tracker.gain} hero=${plan?.advice?.scene?.let { "${it.name}@${it.box?.cx},${it.box?.cy}" }}"
     var plan: Plan? = null
         private set
     var phase = Phase.LOOK
         private set
-    var cue = Cue(Phase.LOOK, HELLO)
-        private set
 
-    private var thinking = false
+    /** 正在等哪一次看画面的结果。 */
+    private var looking: Look? = null
     private var began = false
     private var steadyFrom = 0L
     private var alignedFrom = 0L
@@ -78,25 +80,62 @@ class Coach(
     private var zoomFrom = 0L
     private var thoughtAt = -10_000L
     private var turnedThen = 0
+    /** 看画面那一刻，画面相对起点已经移动了多少。 */
+    private var shift = Move.NONE
     /** 提示过“后退”，但退不了：这个场景里不再提。 */
     private var skip: Step? = null
     /** 自动拉近之前的倍数；0 = 没有自动拉近过。 */
     private var home = 0f
+    /** 人点了要拍的东西：记在起点的坐标里，手机怎么动都粘在它上面。 */
+    private var pick: Pair<Float, Float>? = null
+    private var tapped: Pair<Float, Float>? = null
+    /** 对准过几次。 */
+    private var done = 0
     private var words = ""
     private var wordsAt = 0L
     private var w = 120
     private var h = 160
 
+    var cue = look(HELLO)
+        private set
+
     fun reset() {
-        plan = null
-        phase = Phase.LOOK
-        thinking = false
-        began = false
-        steadyFrom = 0
-        skip = null
         home = 0f
-        thoughtAt = -10_000
-        cue = Cue(Phase.LOOK, HELLO)
+        pick = null
+        tapped = null
+        steadyFrom = 0
+        again(-10_000)
+        cue = look(HELLO)
+    }
+
+    /** 人点了取景画面上的一点（0..1）：就拍它。 */
+    fun pick(x: Float, y: Float) {
+        reset()
+        tapped = cx(x) to cy(y)
+    }
+
+    /** 人自己变焦了：重新看，点过的东西还算数。 */
+    fun zoomed(now: Long) {
+        home = 0f
+        again(now)
+    }
+
+    /** 点过的东西现在在哪（摆正后的画面 0..1）。 */
+    fun picked(turned: Int) = pick?.let { spot(it) }?.let { upright(it.first * long / w + .5f, it.second * long / h + .5f, turned) }
+
+    private fun spot(p: Pair<Float, Float>) = tracker.total.let { it.x(p.first, p.second) to it.y(p.first, p.second) }
+
+    /** 从这一帧重新开始跟。 */
+    private fun begin(f: Frame) {
+        pick = pick?.let(::spot)
+        tracker.start(f)
+        began = true
+    }
+
+    /** 点过的东西跟丢了、出画面了，就不算了。 */
+    private fun forget() {
+        val p = pick?.let(::spot) ?: return
+        if (tracker.trust < Tracker.LOST || abs(p.first) > .5f * w / long || abs(p.second) > .5f * h / long) pick = null
     }
 
     /** 每来一帧调一次。@param gyro 上一帧到这一帧手机转动造成的画面移动 */
@@ -104,23 +143,20 @@ class Coach(
         w = f.w
         h = f.h
         if (began) tracker.next(f, gyro)
+        tapped?.let { begin(f); pick = it; tapped = null }
         if (hold.speed > 6) steadyFrom = 0 else if (steadyFrom == 0L) steadyFrom = now
         val steady = steadyFrom > 0 && now - steadyFrom >= 250
-        val p = plan
-        if (p != null) follow(p, now, hold, zoom)
-        if (!thinking && steady && due(now)) {
-            thinking = true
+        plan?.let { follow(it, now, hold, zoom) }
+        if (looking == null && steady && due(now)) {
+            forget()
+            // 从这一帧开始跟，等看完再把结果换算到最新画面上
+            if (plan == null) { begin(f); shift = Move.NONE } else shift = tracker.total
             thoughtAt = now
             turnedThen = hold.turned
-            // 从这一帧开始跟，等看完再把结果换算到最新画面上
-            if (plan == null) { tracker.start(f); began = true; shift = Move.NONE } else shift = tracker.total
-            think()
+            looking = Look(picked(hold.turned)).also(think)
         }
         cue = show(now, hold)
     }
-
-    /** 看画面那一刻，画面相对起点已经移动了多少。 */
-    private var shift = Move.NONE
 
     private fun due(now: Long) = when (phase) {
         Phase.LOOK -> now - thoughtAt > 350
@@ -131,21 +167,22 @@ class Coach(
     }
 
     /** 看完了。 */
-    fun advise(a: Advice, now: Long) {
-        if (!thinking) return          // 中途重置过，这次的结果作废
-        thinking = false
+    fun advise(look: Look, a: Advice, now: Long) {
+        if (look !== looking) return          // 中途换了场景，这次的结果作废
+        looking = null
         thoughtAt = now
         val old = plan
         if (old != null && phase != Phase.STEP) {
             // 已经在带了：只有来了新主角、或者好很多，才改主意，免得圆点跳来跳去
             val fresh = place(a, now)
             val moved = hypot(fresh.x - shift.x(old.x, old.y), fresh.y - shift.y(old.x, old.y))
-            val same = sameHero(a, old.advice) && (a.step != null || a.good || moved < .1f || a.gain < .4f)
-            if (same) return
+            val missed = pick != null && a.scene.kind != old.advice.scene.kind          // 点过的东西这次没认出来
+            if (missed || sameHero(a, old.advice) && (a.step != null || a.good || moved < .1f || a.gain < .4f)) return
         }
         val since = if (old != null && a.step != null && old.advice.step == a.step) old.since else now
         if (old != null) tracker.rebase(shift)      // 起点换成看画面的那一刻
         plan = place(a, since)
+        if (pick != null) pick = a.scene.box!!.let { toView(it.cx, it.cy, turnedThen) }.let { cx(it.first) to cy(it.second) }
         if (a.step != null && now - since > 5000) skip = a.step
         phase = when {
             a.step != null && a.step != skip -> Phase.STEP
@@ -178,6 +215,7 @@ class Coach(
                 if (off < NEAR && hold.speed < 20) { if (alignedFrom == 0L) alignedFrom = now } else alignedFrom = 0
                 if (alignedFrom > 0 && now - alignedFrom >= 180) {
                     tick()
+                    done++
                     if (home == 0f) home = zoom
                     val more = min(p.advice.zoom / m.scale, home * MOST / zoom)
                     if (more > 1.04f) { zoomTo(zoom * more); zoomFrom = now; phase = Phase.ZOOM } else phase = Phase.READY
@@ -200,14 +238,18 @@ class Coach(
         home = 0f
         thoughtAt = now + 350
         plan = null
+        looking = null
         phase = Phase.LOOK
-        began = false
         alignedFrom = 0
         skip = null
+        forget()
+        if (pick == null) began = false
     }
 
+    private fun look(title: String) = Cue(Phase.LOOK, title, if (done < 2) "圆点一亮，就用圆环去套住它" else "想拍哪个，就点一下哪个")
+
     private fun show(now: Long, hold: Hold): Cue {
-        val p = plan ?: return Cue(Phase.LOOK, if (thinking || steadyFrom > 0) "拿稳，我看看" else HELLO)
+        val p = plan ?: return look(if (pick != null) "好，就拍它" else if (steadyFrom > 0) "拿稳，我看看" else HELLO)
         val m = tracker.total
         fun at(x: Float, y: Float) = m.x(x, y) * long / w + .5f to m.y(x, y) * long / h + .5f
         val dot = at(p.x, p.y)
@@ -226,7 +268,7 @@ class Coach(
                     else -> Cue(phase, "好，按快门", why, dot)
                 }
             }
-            Phase.LOOK -> Cue(phase, "拿稳，我看看")
+            Phase.LOOK -> look("拿稳，我看看")
         }
     }
 
@@ -262,6 +304,14 @@ class Coach(
             180 -> 1 - u to 1 - v
             270 -> 1 - v to u
             else -> u to v
+        }
+
+        /** 反过来：取景坐标 → 摆正后的画面坐标。 */
+        fun upright(x: Float, y: Float, turned: Int): Pair<Float, Float> = when (turned) {
+            90 -> 1 - y to x
+            180 -> 1 - x to 1 - y
+            270 -> y to 1 - x
+            else -> x to y
         }
     }
 }

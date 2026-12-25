@@ -163,7 +163,7 @@ private fun Hint(studio: Studio, modifier: Modifier, floating: Boolean) {
             if (phase == Phase.STEP) Glyph(if (step == Step.BACK) R.drawable.ic_back else R.drawable.ic_closer, 24.dp, color, Modifier.padding(end = 4.dp))
             Crossfade(title, animationSpec = tween(140), label = "title") { T(it, if (floating) 19 else 22, color = color, bold = true) }
         }
-        Crossfade(why, animationSpec = tween(140), label = "why") { T(it.ifEmpty { "圆点一亮，就用圆环去套住它" }, if (floating) 14 else 16, Modifier.padding(top = 3.dp), C.dim) }
+        Crossfade(why, animationSpec = tween(140), label = "why") { T(it, if (floating) 14 else 16, Modifier.padding(top = 3.dp), C.dim) }
     }
 }
 

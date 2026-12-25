@@ -125,8 +125,21 @@ object Say {
         Fault.ELBOW_CUT -> "正好切在手肘上" to "往上或往下挪一点再拍"
         Fault.HEADROOM -> "头顶太空了" to "手机压低一点，让人往画面上面走"
         Fault.SMALL -> "${s.name}太小了" to "走近几步，或者放大再拍"
-        Fault.EDGE -> "${s.name}太靠边了" to "往${s.name}那边移一点"
+        Fault.EDGE -> edge(s)
         Fault.GAZE -> "人看的那一边太挤" to "人朝哪边看，就在哪边多留空"
         Fault.PASSERBY -> "边上有切到一半的人" to "等人走开，或者换个角度"
+    }
+
+    /** 主角没拍全（哪一边被切掉了），或者只是太贴边。 */
+    private fun edge(s: Scene): Pair<String, String> {
+        val b = s.box!!
+        val (side, move) = when {
+            b.x1 < .006f -> "左边" to "手机往左移一点"
+            b.x2 > .994f -> "右边" to "手机往右移一点"
+            b.y1 < .006f -> "上面" to "手机抬高一点"
+            b.y2 > .994f -> "下面" to "手机压低一点"
+            else -> return "${s.name}太贴边了" to "往${s.name}那边移一点，四周留点空"
+        }
+        return (if (s.kind == Kind.GROUP) "${side}的人没拍全" else "${s.name}${side}没拍全") to "$move，或者后退一步"
     }
 }

@@ -110,10 +110,15 @@ class Tracker {
     var agree = .5f
         private set
 
+    /** 陀螺仪算出的移动要乘几倍才和画面一样大：有的手机报的焦距不准，边用边校。 */
+    var gain = 1f
+        private set
+    private var checks = 0
+
     /** @param gyro 陀螺仪算出的“上一帧到这一帧”的移动；没有就传 null */
     fun next(f: Frame, gyro: Move?) {
         val r = ref!!
-        val turn = gyro?.takeIf { agree > .2f }
+        val turn = gyro?.takeIf { agree > .2f }?.let { Move(it.mx, it.my, it.tx * gain, it.ty * gain) }
         val same = Move(now.mx, now.my, now.tx, now.ty)
         val coast = Move(now.mx, now.my, 2 * now.tx - last.tx, 2 * now.ty - last.ty)
         val guess = listOfNotNull(coast, same, turn?.let { it * now }).maxBy { match(r.levels[2], f.levels[2], it) }
@@ -124,10 +129,14 @@ class Tracker {
         if (gyro != null && trust > SURE && hypot(gyro.tx, gyro.ty) > .008f) {
             val dx = m.tx - now.tx
             val dy = m.ty - now.ty
-            agree += .1f * ((dx * gyro.tx + dy * gyro.ty) / (hypot(dx, dy) * hypot(gyro.tx, gyro.ty) + 1e-6f) - agree)
+            val g = hypot(gyro.tx, gyro.ty)
+            val along = (dx * gyro.tx + dy * gyro.ty) / g
+            val alike = along / (hypot(dx, dy) + 1e-6f)
+            agree += .1f * (alike - agree)
+            if (alike > .8f) { checks++; gain += (along / g - gain) / min(checks, 20) }
         }
-        // 白墙、条纹、只有人在动的时候，画面会看走眼：和陀螺仪差太多就信陀螺仪
-        if (turn != null && hypot(m.tx - held.tx, m.ty - held.ty) > .02f + .5f * hypot(turn.tx, turn.ty)) trust = 0f
+        // 白墙、条纹、只有人在动的时候，画面会看走眼：和陀螺仪差太多就信陀螺仪（先校准过几次才信）
+        if (turn != null && checks > 3 && hypot(m.tx - held.tx, m.ty - held.ty) > .02f + .5f * hypot(turn.tx, turn.ty)) trust = 0f
         last = now
         now = if (trust >= LOST) m else held
         // 看到的内容和参考图差得多了，就换一张参考图接着跟

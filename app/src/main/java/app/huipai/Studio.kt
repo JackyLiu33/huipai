@@ -111,14 +111,13 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
     private var range = 1f..1f
     private var focal = .66f
     private var pose: FloatArray? = null
-    private var asked = false
-    private var newest: Img? = null
+    private var asked: Coach.Look? = null
     /** 教练开始带的那一刻，画面是什么样。 */
     private var before: Img? = null
     private var pinned: FloatArray? = null
     private var pinNow = false
 
-    private val coach = Coach({ asked = true }, { glide(it) }, { vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)) })
+    private val coach = Coach({ asked = it }, { glide(it) }, { vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)) })
 
     init {
         brain.execute { composer = Composer(Models { name -> act.assets.open(name).use { it.readBytes() } }) }
@@ -196,15 +195,14 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         if (!coaching) return
         coach.frame(f, now, hold, zoomNow, gyro)
         cue = coach.cue
-        if (asked) {
-            asked = false
+        asked?.let { look ->
+            asked = null
             val im = p.upright(hold.turned)
-            newest = im
             brain.execute {
-                val a = composer.advise(im, live = true)
+                val a = composer.advise(im, live = true, look.pick)
                 eyes.execute {
                     val old = coach.plan
-                    coach.advise(a, SystemClock.elapsedRealtime())
+                    coach.advise(look, a, SystemClock.elapsedRealtime())
                     if (coach.plan !== old && (old == null || old.advice.frame == Box.FULL)) before = im
                 }
             }
@@ -226,18 +224,20 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
     }
 
     fun lens(z: Float) {
-        eyes.execute { coach.reset() }
+        eyes.execute { coach.zoomed(SystemClock.elapsedRealtime()) }
         glide(z)
     }
 
     fun pinch(by: Float) {
-        eyes.execute { coach.reset() }
+        eyes.execute { coach.zoomed(SystemClock.elapsedRealtime()) }
         zoomNow = (zoomNow * by).coerceIn(range)
         camera?.cameraControl?.setZoomRatio(zoomNow)
     }
 
+    /** 点了画面：对焦在那里，也告诉教练就拍它。 */
     fun focus(x: Float, y: Float) {
         focused = Offset(x, y)
+        if (help == Help.OFF) eyes.execute { coach.pick(x / view.width, y / view.height) }
         camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(view.meteringPointFactory.createPoint(x, y)).build())
     }
 
@@ -258,6 +258,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         photo.targetRotation = when (turned) { 90 -> Surface.ROTATION_270; 180 -> Surface.ROTATION_180; 270 -> Surface.ROTATION_90; else -> Surface.ROTATION_0 }
         val plan = coach.plan?.takeIf { coaching && help == Help.OFF && coach.phase == Phase.READY && it.advice.frame != Box.FULL }
         val first = before.takeIf { plan != null }
+        val pick = coach.picked(turned)
         photo.takePicture(
             ImageCapture.OutputFileOptions.Builder(act.contentResolver, Photos.ALL, Photos.entry()).build(), act.mainExecutor,
             object : ImageCapture.OnImageSavedCallback {
@@ -266,7 +267,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
                     val uri = r.savedUri!!
                     brain.execute {
                         val shot = Photos.load(act, uri, 1600)
-                        val c = if (plan != null && first != null) followed(uri, first.bitmap(), shot, Say.why(plan.advice)) else composer.judge(uri, shot)
+                        val c = if (plan != null && first != null) followed(uri, first.bitmap(), shot, Say.why(plan.advice)) else composer.judge(uri, shot, pick)
                         act.runOnUiThread { last = c; lastAt = SystemClock.elapsedRealtime() }
                     }
                 }

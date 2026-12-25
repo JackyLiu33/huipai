@@ -45,6 +45,7 @@ def tap_text(t):
 def drive(limit, seen):
     """跟着圆点走，直到可以拍。模拟手机很慢（一秒两三帧），所以每来一帧新的才动一步。返回用了几秒；没走成返回 None。"""
     t0 = time.time(); trace = []; n = last.get('n', 0)
+    while last.get('phase') == 'READY' and time.time() - t0 < 4: time.sleep(.1)      # 刚转过来，等它发现换了场景
     while time.time() - t0 < limit:
         if last.get('n', 0) == n: time.sleep(.02); continue
         s = dict(last); n = s['n']; ph = s['phase']
@@ -68,7 +69,9 @@ elif sys.argv[1] == 'live':
     glide([-5, 0, 12], .8); time.sleep(1); shot('2a-tilted'); print('歪着拿：', last.get('raw')); glide([-5, 0, 0], .5)
     glide([-5, 0, 90], .8); r = drive(25, ''); shot('2b-landscape'); print('横着拿：', last.get('raw')); glide([-5, 0, 0], .8); time.sleep(2)
     drive(40, ''); print('按快门', tap_text('拍照')); [time.sleep(1) for _ in range(20) if '点开看' not in screen()]; shot('2c-justshot'); tap_text('刚拍的'); time.sleep(1.5); shot('2d-review'); sh('input', 'keyevent', 'KEYCODE_BACK')
-    time.sleep(1); tap_text('更多'); time.sleep(1); shot('2e-more'); sh('input', 'keyevent', 'KEYCODE_BACK')
+    time.sleep(1); tap_text('更多'); time.sleep(1); shot('2e-more'); sh('input', 'keyevent', 'KEYCODE_BACK'); time.sleep(1)
+    # 点一下要拍的东西：点在画面左下（0.3, 0.7），主角就得在那里
+    sh('input', 'tap', '324', '1290'); time.sleep(.8); shot('2f-picked'); print('点了以后', last.get('raw')); r = drive(30, '2g-guide'); time.sleep(.5); shot('2h-ready'); print('照点的拍：', r, last.get('raw'))
 else:
     hold([-5, 20, 0]); time.sleep(1.5); tap_text('请人帮拍'); time.sleep(1.5); shot('41-set'); tap_text('定好了，交给对方'); time.sleep(1.5); shot('42-same')
     glide([-5, 80, 0], .8); time.sleep(.5); shot('43-far'); print('转开以后', last.get('raw')); r = drive(40, ''); time.sleep(.3); shot('44-back'); print('找回来用了', r, last.get('raw'))

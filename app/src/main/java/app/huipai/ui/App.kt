@@ -99,6 +99,7 @@ private fun Welcome(studio: Studio) {
         T("会拍", 34, Modifier.padding(top = 20.dp), bold = true)
         T("跟着圆点走，就能拍好看", 17, Modifier.padding(top = 4.dp, bottom = 26.dp), C.dim)
         Line(R.drawable.ic_check, C.green, "圆点亮了，移动手机，用圆环套住它")
+        Line(R.drawable.ic_tap, C.text, "想拍哪个，就点一下哪个")
         Line(R.drawable.ic_bulb, C.amber, "每次都用一句话告诉你为什么")
         Line(R.drawable.ic_lock, C.dim, "照片只留在手机里", "这个 App 没有联网权限，什么都传不出去")
         Spacer(Modifier.weight(1f))

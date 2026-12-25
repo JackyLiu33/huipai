@@ -35,10 +35,10 @@ fun followed(uri: Uri, before: Bitmap, photo: Bitmap, why: List<Why>) =
     Compare(uri, photo, why.first().done, before, "一开始", photo, "照着拍", emptyList(), why.map { it.done }.distinct().take(3), null)
 
 /** 看一张拍好的照片：有什么毛病、怎么裁更好。 */
-fun Composer.judge(uri: Uri, photo: Bitmap): Compare {
+fun Composer.judge(uri: Uri, photo: Bitmap, pick: Pair<Float, Float>? = null): Compare {
     val tilt = tiltOf(photo.img())
     val level = Photos.level(photo, tilt)
-    val a = advise(level.img(), live = false)
+    val a = advise(level.img(), live = false, pick)
     val whys = Say.why(a)
     val faults = buildList {
         if (tilt != 0f) add("画面歪了约 ${abs(tilt).roundToInt()} 度" to "按快门前看一眼中间那条水平线")

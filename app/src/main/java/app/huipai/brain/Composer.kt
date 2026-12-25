@@ -42,9 +42,12 @@ class Advice(
  */
 class Composer(private val models: Models) {
 
-    /** @param live 正在取景（可以建议把手机移到画面外）；旧照片传 false */
-    fun advise(im: Img, live: Boolean): Advice {
-        val s = Scene.of(im, models)
+    /**
+     * @param live 正在取景（可以建议把手机移到画面外）；旧照片传 false
+     * @param pick 人点了画面上哪里：就拍那个
+     */
+    fun advise(im: Img, live: Boolean, pick: Pair<Float, Float>? = null): Advice {
+        val s = Scene.of(im, models, pick)
         val inside = frames(s)
         val model = models.score(im, inside)
         val (now, faults) = rules(s, Box.FULL)
@@ -203,7 +206,8 @@ class Composer(private val models: Models) {
             val cx = x(b.cx)
             q += .3f * max(max(near(cx, 1 / 3f, .08f), near(cx, 2 / 3f, .08f)), near(cx, .5f, .08f) * if (size > .16f) .95f else .55f)
             q += .12f * maxOf(near(y(b.cy), .4f, .1f), near(y(b.cy), .5f, .1f), near(y(b.cy), .6f, .1f))
-            if (size < .035f) { q -= min(.7f, (.035f - size) * 18); bad += Fault.SMALL }
+            val seen = max(size, .29f * (max(b.w / c.w, b.h / c.h)).let { it * it })        // 塔、柱子细长，面积小也不算小
+            if (seen < .035f) { q -= min(.7f, (.035f - seen) * 18); bad += Fault.SMALL }
         }
         // 地平线放在三分线上，别放正中间
         if (s.horizon != null && s.horizon > c.y1 && s.horizon < c.y2 && (s.box == null || s.box.area / c.area < .12f)) {

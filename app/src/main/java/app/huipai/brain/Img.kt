@@ -2,6 +2,7 @@ package app.huipai.brain
 
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -15,6 +16,10 @@ data class Box(val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
     fun inter(o: Box) = max(0f, min(x2, o.x2) - max(x1, o.x1)) * max(0f, min(y2, o.y2) - max(y1, o.y1))
     fun iou(o: Box) = inter(o).let { it / (area + o.area - it + 1e-9f) }
     fun union(o: Box) = Box(min(x1, o.x1), min(y1, o.y1), max(x2, o.x2), max(y2, o.y2))
+    fun has(x: Float, y: Float) = x in x1..x2 && y in y1..y2
+    operator fun contains(p: Pair<Float, Float>) = has(p.first, p.second)
+    /** 两个框隔多远，挨着或重叠是 0。 */
+    fun gap(o: Box) = hypot(max(0f, max(o.x1 - x2, x1 - o.x2)), max(0f, max(o.y1 - y2, y1 - o.y2)))
     fun clip() = Box(x1.coerceIn(0f, 1f), y1.coerceIn(0f, 1f), x2.coerceIn(0f, 1f), y2.coerceIn(0f, 1f))
 
     companion object {
