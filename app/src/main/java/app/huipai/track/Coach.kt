@@ -65,7 +65,7 @@ class Coach(
 
     private val tracker = Tracker()
     /** 给内测脚本看的：跟得准不准、陀螺仪方向对不对、主角是谁。 */
-    val trace get() = "trust=${tracker.trust} agree=${tracker.agree} gain=${tracker.gain} hero=${plan?.advice?.scene?.let { "${it.name}@${it.box?.cx},${it.box?.cy}" }}"
+    val trace get() = "${tracker.note} trust=${tracker.trust} agree=${tracker.agree} gain=${tracker.gain} hero=${plan?.advice?.scene?.let { "${it.name}@${it.box?.cx},${it.box?.cy}" }}"
     var plan: Plan? = null
         private set
     var phase = Phase.LOOK
@@ -144,7 +144,7 @@ class Coach(
         h = f.h
         if (began) tracker.next(f, gyro)
         tapped?.let { begin(f); pick = it; tapped = null }
-        if (hold.speed > 6) steadyFrom = 0 else if (steadyFrom == 0L) steadyFrom = now
+        if (hold.speed > 9) steadyFrom = 0 else if (steadyFrom == 0L) steadyFrom = now
         val steady = steadyFrom > 0 && now - steadyFrom >= 250
         plan?.let { follow(it, now, hold, zoom) }
         if (looking == null && steady && due(now)) {

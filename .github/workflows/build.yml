@@ -92,7 +92,7 @@ jobs:
         run: |
           mkdir -p /tmp/ci && cd /tmp/ci
           printf 'status=%s\nrun=%s\ncommit=%s\n' "${{ job.status }}" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" > status.txt
-          for f in build.log perms.txt trial.log logcat.txt; do [ -f /tmp/$f ] && tail -c 300000 /tmp/$f > $f; done
+          for f in build.log perms.txt trial.log logcat.txt; do [ -f /tmp/$f ] && tail -c 4000000 /tmp/$f > $f; done
           [ -d /tmp/shots ] && cp -r /tmp/shots shots
           git init -q -b ci && git config user.name "github-actions" && git config user.email "github-actions@users.noreply.github.com"
           git add . && git commit -q -m "ci $GITHUB_RUN_NUMBER: ${{ job.status }}"

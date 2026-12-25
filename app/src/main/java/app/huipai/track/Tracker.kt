@@ -114,6 +114,7 @@ class Tracker {
     var gain = 1f
         private set
     private var checks = 0
+    var note = ""
 
     /** @param gyro 陀螺仪算出的“上一帧到这一帧”的移动；没有就传 null */
     fun next(f: Frame, gyro: Move?) {
@@ -126,6 +127,7 @@ class Tracker {
         for (l in 2 downTo 0) m = align(r.levels[l], f.levels[l], m, if (l == 2) 10 else if (l == 1) 6 else 4)
         trust = match(r.levels[1], f.levels[1], m)
         val held = turn?.let { it * now } ?: now
+        note = "像%.2f 画面%.3f,%.3f 陀螺%.3f,%.3f".format(trust, m.tx, m.ty, held.tx, held.ty)
         if (gyro != null && trust > SURE && hypot(gyro.tx, gyro.ty) > .008f) {
             val dx = m.tx - now.tx
             val dy = m.ty - now.ty
@@ -135,8 +137,14 @@ class Tracker {
             agree += .1f * (alike - agree)
             if (alike > .8f) { checks++; gain += (along / g - gain) / min(checks, 20) }
         }
-        // 白墙、条纹、只有人在动的时候，画面会看走眼：和陀螺仪差太多就信陀螺仪（先校准过几次才信）
-        if (turn != null && checks > 3 && hypot(m.tx - held.tx, m.ty - held.ty) > .02f + .5f * hypot(turn.tx, turn.ty)) trust = 0f
+        // 白墙、条纹会让画面看走眼：陀螺仪说的位置也差不多对得上，就信陀螺仪。
+        // 对不上就还是信画面：手机平移着走，陀螺仪是不知道的
+        if (turn != null && checks > 3 && hypot(m.tx - held.tx, m.ty - held.ty) > .02f + .5f * hypot(turn.tx, turn.ty)) {
+            val there = match(r.levels[1], f.levels[1], held)
+            if (there > trust - .15f) { m = held; trust = there }
+        }
+        // 一下子动得太快：在附近找一遍，要很像才算找到
+        if (trust < LOST) { m = around(f, held); if (trust < FOUND) trust = 0f }
         last = now
         now = if (trust >= LOST) m else held
         // 看到的内容和参考图差得多了，就换一张参考图接着跟
@@ -150,14 +158,18 @@ class Tracker {
 
     /** 手机离开过又回来了：在 [guess] 附近重新找参考图。找到返回 true。 */
     fun seek(f: Frame, guess: Move): Boolean {
+        now = around(f, guess)
+        last = now
+        return trust > FOUND
+    }
+
+    private fun around(f: Frame, guess: Move): Move {
         val r = ref!!
         val near = floatArrayOf(-.12f, -.06f, 0f, .06f, .12f)
         var m = near.flatMap { x -> near.map { y -> Move(guess.mx, guess.my, guess.tx + x, guess.ty + y) } }.maxBy { match(r.levels[2], f.levels[2], it) }
         for (l in 2 downTo 0) m = align(r.levels[l], f.levels[l], m, 10)
         trust = match(r.levels[1], f.levels[1], m)
-        last = m
-        now = m
-        return trust > .45f
+        return m
     }
 
     private fun align(a: Frame.Level, b: Frame.Level, start: Move, rounds: Int): Move {
@@ -249,5 +261,6 @@ class Tracker {
     companion object {
         const val LOST = .35f
         private const val SURE = .6f
+        private const val FOUND = .5f
     }
 }

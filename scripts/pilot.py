@@ -74,8 +74,11 @@ elif sys.argv[1] == 'live':
     time.sleep(1); tap_text('更多'); time.sleep(1); shot('2e-more'); sh('input', 'keyevent', 'KEYCODE_BACK'); time.sleep(1)
     # 点一下要拍的东西：点在画面左下（0.3, 0.7），主角就得在那里
     sh('input', 'tap', '324', '1290'); time.sleep(.8); shot('2f-picked'); print('点了以后', last.get('raw')); r = drive(30, '2g-guide'); time.sleep(.5); shot('2h-ready'); print('照点的拍：', r, last.get('raw'))
-    # 身后的墙上挂着一张人像：先离得远（该让人走近），再走近
-    for y in (160, 175, 190, 205): glide([0, y, 0], .6); time.sleep(5); shot(f'5-far{y}', False); print('朝墙', y, last.get('raw'))
+    # 另一间屋的墙上挂着一张人像：站得远（该让人走近）、站得近（该好好带人像）
+    for d in (3.6, 1.7):
+        em.setPhysicalModel(pb.PhysicalModelValue(target=POS, value=pb.ParameterValue(data=[-.807 - .5 * d, 0, 5.316 - .866 * d]))); glide([4, 210, 0], .5); time.sleep(5)
+        shot(f'5{d}-a', False); print('人像', d, '米', last.get('raw')); r = drive(25, f'5{d}-b-guide'); shot(f'5{d}-c'); print('   ', r, last.get('raw'))
+    em.setPhysicalModel(pb.PhysicalModelValue(target=POS, value=pb.ParameterValue(data=[0, 0, 0])))
 else:
     hold([-5, 20, 0]); time.sleep(1.5); tap_text('请人帮拍'); time.sleep(1.5); shot('41-set'); tap_text('定好了，交给对方'); time.sleep(1.5); shot('42-same')
     glide([-5, 80, 0], .8); time.sleep(.5); shot('43-far'); print('转开以后', last.get('raw')); r = drive(40, ''); time.sleep(.3); shot('44-back'); print('找回来用了', r, last.get('raw'))

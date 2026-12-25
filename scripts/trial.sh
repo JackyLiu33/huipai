@@ -7,7 +7,7 @@ SHOTS=/tmp/shots; mkdir -p $SHOTS
 shot() { adb exec-out screencap -p > /tmp/s.png; python3 -c "from PIL import Image; Image.open('/tmp/s.png').convert('RGB').resize((540,1200)).save('$SHOTS/$1.jpg',quality=85)" 2>/dev/null || cp /tmp/s.png "$SHOTS/$1.png"; }
 finish() {
   rc=$?
-  adb logcat -d -v time 2>/dev/null | grep -E "Huipai|AndroidRuntime|CameraX|onnx|FATAL|lowmemory" | tail -1200 > /tmp/logcat.txt
+  adb logcat -d -v time 2>/dev/null | grep -E "Huipai|AndroidRuntime|CameraX|onnx|FATAL|lowmemory" | tail -9000 > /tmp/logcat.txt
   adb logcat -d 2>/dev/null | grep -A 25 "FATAL EXCEPTION" | tail -60
   shot 99-end
   sleep 1
