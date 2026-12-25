@@ -81,6 +81,8 @@ elif sys.argv[1] == 'live':
     time.sleep(1); tap_text('更多'); time.sleep(1); shot('2e-more'); sh('input', 'keyevent', 'KEYCODE_BACK'); time.sleep(1)
     # 点一下要拍的东西：点在画面左下（0.3, 0.7），主角就得在那里
     sh('input', 'tap', '324', '1290'); time.sleep(.8); shot('2f-picked'); print('点了以后', last.get('raw')); r = drive(30, '2g-guide'); time.sleep(.5); shot('2h-ready'); print('照点的拍：', r, last.get('raw'))
+    # 拍过一张以后转到旁边：不该再往回带
+    tap_text('拍照'); time.sleep(5); glide([-5, 24, 0], .8); r = drive(30, ''); print('拍完转开：', r, last.get('raw')); shot('2i-turned')
     # 另一间屋的墙上挂着一张人像：站得远（该让人走近）、站得近（该好好带人像）
     for d in (3.6, 1.7):
         em.setPhysicalModel(pb.PhysicalModelValue(target=POS, value=pb.ParameterValue(data=[-.807 - .5 * d, 0, 5.316 - .866 * d]))); glide([4, 210, 0], .5); time.sleep(5)

@@ -259,6 +259,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         val plan = coach.plan?.takeIf { coaching && help == Help.OFF && coach.phase == Phase.READY && it.advice.frame != Box.FULL }
         val first = before.takeIf { plan != null }
         val pick = coach.picked(turned)
+        eyes.execute { coach.shot() }
         photo.takePicture(
             ImageCapture.OutputFileOptions.Builder(act.contentResolver, Photos.ALL, Photos.entry()).build(), act.mainExecutor,
             object : ImageCapture.OnImageSavedCallback {

@@ -65,6 +65,11 @@ class Coach(
         val whys = Say.why(advice)
         /** 剩下的路主要是左右走，还是上下走。 */
         var flat = true
+        /** 离目标最近到过多近、什么时候。好一会儿没再靠近，就是人不想往那边走。 */
+        var near = 9f
+        var nearAt = since
+        /** 照着拍过了：手机一移开，就去看新的画面，不再往回带。 */
+        var taken = false
     }
 
     private val tracker = Tracker()
@@ -97,8 +102,9 @@ class Coach(
     private var done = 0
     /** 刚才那一眼，画面里什么都没有。 */
     private var empty = false
-    private var words = ""
-    private var wordsAt = 0L
+    /** 正在说的话：怎么动、为什么。[saidAt] 是它最后一次还对的时间。 */
+    private var said: Pair<String, String>? = null
+    private var saidAt = 0L
     private var w = 120
     private var h = 160
 
@@ -125,6 +131,11 @@ class Coach(
     fun zoomed(now: Long) {
         home = 0f
         again(now)
+    }
+
+    /** 按了快门。 */
+    fun shot() {
+        plan?.taken = true
     }
 
     /** 点过的东西现在在哪（摆正后的画面 0..1）。 */
@@ -186,7 +197,9 @@ class Coach(
             val fresh = place(a, now)
             val moved = hypot(fresh.x - shift.x(old.x, old.y), fresh.y - shift.y(old.x, old.y))
             val missed = pick != null && a.scene.kind != old.advice.scene.kind          // 点过的东西这次没认出来
-            if (missed || sameHero(a, old.advice) && (a.step != null || a.good || moved < .1f || a.gain < .4f)) return
+            val stay = if (phase == Phase.GUIDE && now - old.nearAt > 2500) !a.good && moved < .1f       // 停在别处不走了：照现在的画面重新想
+            else a.step != null || a.good || moved < .1f || a.gain < .4f
+            if (missed || sameHero(a, old.advice) && stay) return
         }
         val since = if (old != null && a.step != null && old.advice.step == a.step) old.since else now
         if (old != null) tracker.rebase(shift)      // 起点换成看画面的那一刻
@@ -200,7 +213,7 @@ class Coach(
         }
         alignedFrom = 0
         lostFrom = 0
-        words = ""
+        said = null
     }
 
     private fun sameHero(a: Advice, b: Advice) = a.scene.heroes.isEmpty() == b.scene.heroes.isEmpty() && (a.scene.box == null) == (b.scene.box == null)
@@ -215,9 +228,10 @@ class Coach(
     private fun follow(p: Plan, now: Long, hold: Hold, zoom: Float) {
         val m = tracker.total
         val off = hypot(m.x(p.x, p.y), m.y(p.x, p.y))
+        if (off < p.near - .02f) { p.near = off; p.nearAt = now }
         if (tracker.trust >= Tracker.LOST) lostFrom = 0 else if (lostFrom == 0L) lostFrom = now
         val lost = if (lostFrom == 0L) 0 else now - lostFrom
-        val gone = off > .62f || hold.turned != p.turned || lost > 1200 && off > .2f || lost > 8000
+        val gone = off > .5f || hold.turned != p.turned || lost > 1200 && off > .2f || lost > 8000
         when (phase) {
             Phase.GUIDE -> {
                 if (gone) return again(now)
@@ -235,7 +249,7 @@ class Coach(
             Phase.READY -> when {
                 gone -> again(now)
                 p.advice.good || p.advice.frame == Box.FULL -> if (off > .1f) again(now)
-                off > AWAY * max(1f, p.advice.zoom) -> { phase = Phase.GUIDE; alignedFrom = 0 }
+                off > AWAY * max(1f, p.advice.zoom) -> if (p.taken) again(now) else { phase = Phase.GUIDE; alignedFrom = 0; p.near = 9f }
             }
             else -> {}
         }
@@ -275,7 +289,8 @@ class Coach(
                 val (dx, dy) = m.x(p.x, p.y) to m.y(p.x, p.y)
                 val (side, up) = (if (hold.turned % 180 == 0) dx to dy else dy to dx).let { abs(it.first) to abs(it.second) }
                 if (side > 1.5f * up) p.flat = true else if (up > 1.5f * side) p.flat = false
-                Cue(phase, say(direction(dx, dy, hold.turned), now), (p.whys.firstOrNull { it.flat == null || it.flat == p.flat } ?: p.whys.first()).tip, dot, corners)
+                val (title, tip) = say(direction(dx, dy, hold.turned) to (p.whys.firstOrNull { it.flat == null || it.flat == p.flat } ?: p.whys.first()).tip, now)
+                Cue(phase, title, tip, dot, corners)
             }
             Phase.ZOOM -> Cue(phase, "对准了，拿稳", why, dot, corners)
             Phase.STEP -> Cue(phase, Say.step(p.advice), if (p.advice.step == Step.BACK) "退不了也没事，等一下我换个拍法" else "走近比放大更清楚", step = p.advice.step)
@@ -293,10 +308,14 @@ class Coach(
         }
     }
 
-    /** 提示语至少停 0.6 秒，不闪来闪去。 */
-    private fun say(s: String, now: Long): String {
-        if (s != words && (words == "" || now - wordsAt > 600)) { words = s; wordsAt = now }
-        return words
+    /** 说出去的话不对了半秒，才换新的，免得闪来闪去。 */
+    private fun say(new: Pair<String, String>, now: Long): Pair<String, String> {
+        val old = said
+        if (old == null || new.first == old.first || now - saidAt > 500) {
+            if (new.first != old?.first) said = new
+            saidAt = now
+        }
+        return said!!
     }
 
     /** 圆点在哪边，就让手机往哪边移。横着拿时按人看到的方向说。 */

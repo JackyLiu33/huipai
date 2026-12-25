@@ -63,7 +63,7 @@ object Say {
             if (abs(h - s.horizon) > .05f && off(h) < off(s.horizon) - .02f)
                 if (h > .5f) add("地平线放低一点，天空更开阔", "地平线低了，天空更开阔", false) else add("天空少留一点，地平线放高", "天空少了，地平线的高度正好", false)
         }
-        out += trimmed(s, c)
+        out += trimmed(s, c).filterNot { Fault.HEADROOM in a.faults && it.tip.startsWith("上面") }       // 头顶太空说过了
         if (c.w < .85f && Fault.SMALL !in a.faults) (if (s.box != null) name else "画面").let { add("拉近一点，${it}更${if (s.box != null) "突出" else "集中"}", "拉近以后，${it}更${if (s.box != null) "突出" else "集中"}了") }
         if (out.isEmpty()) add("挪一点点，画面更匀称", "画面更匀称了")
         return out
