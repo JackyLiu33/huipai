@@ -114,7 +114,6 @@ class Tracker {
     var gain = 1f
         private set
     private var checks = 0
-    var note = ""
 
     /** @param gyro 陀螺仪算出的“上一帧到这一帧”的移动；没有就传 null */
     fun next(f: Frame, gyro: Move?) {
@@ -127,7 +126,6 @@ class Tracker {
         for (l in 2 downTo 0) m = align(r.levels[l], f.levels[l], m, if (l == 2) 10 else if (l == 1) 6 else 4)
         trust = match(r.levels[1], f.levels[1], m)
         val held = turn?.let { it * now } ?: now
-        note = "像%.2f 画面%.3f,%.3f 陀螺%.3f,%.3f".format(trust, m.tx, m.ty, held.tx, held.ty)
         if (gyro != null && trust > SURE && hypot(gyro.tx, gyro.ty) > .008f) {
             val dx = m.tx - now.tx
             val dy = m.ty - now.ty

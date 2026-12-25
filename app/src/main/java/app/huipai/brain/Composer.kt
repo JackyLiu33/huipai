@@ -48,6 +48,7 @@ class Composer(private val models: Models) {
      */
     fun advise(im: Img, live: Boolean, pick: Pair<Float, Float>? = null): Advice {
         val s = Scene.of(im, models, pick)
+        if (s.blank) return Advice(s, Box.FULL, false, null, emptySet(), emptySet(), 0f)
         val inside = frames(s)
         val model = models.score(im, inside)
         val (now, faults) = rules(s, Box.FULL)

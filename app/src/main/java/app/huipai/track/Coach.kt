@@ -61,11 +61,15 @@ class Coach(
     class Look(val pick: Pair<Float, Float>?)
 
     /** 正在跟着的建议：目标点、取景框角，都记在看画面那一刻的坐标里。 */
-    class Plan(val advice: Advice, val turned: Int, val x: Float, val y: Float, val corners: List<Pair<Float, Float>>, val since: Long)
+    class Plan(val advice: Advice, val turned: Int, val x: Float, val y: Float, val corners: List<Pair<Float, Float>>, val since: Long) {
+        val whys = Say.why(advice)
+        /** 剩下的路主要是左右走，还是上下走。 */
+        var flat = true
+    }
 
     private val tracker = Tracker()
     /** 给内测脚本看的：跟得准不准、陀螺仪方向对不对、主角是谁。 */
-    val trace get() = "${tracker.note} trust=${tracker.trust} agree=${tracker.agree} gain=${tracker.gain} hero=${plan?.advice?.scene?.let { "${it.name}@${it.box?.cx},${it.box?.cy}" }}"
+    val trace get() = "trust=${tracker.trust} agree=${tracker.agree} gain=${tracker.gain} hero=${plan?.advice?.scene?.let { "${it.name}@${it.box?.cx},${it.box?.cy}" }}"
     var plan: Plan? = null
         private set
     var phase = Phase.LOOK
@@ -91,6 +95,8 @@ class Coach(
     private var tapped: Pair<Float, Float>? = null
     /** 对准过几次。 */
     private var done = 0
+    /** 刚才那一眼，画面里什么都没有。 */
+    private var empty = false
     private var words = ""
     private var wordsAt = 0L
     private var w = 120
@@ -103,6 +109,7 @@ class Coach(
         home = 0f
         pick = null
         tapped = null
+        empty = false
         steadyFrom = 0
         again(-10_000)
         cue = look(HELLO)
@@ -171,6 +178,8 @@ class Coach(
         if (look !== looking) return          // 中途换了场景，这次的结果作废
         looking = null
         thoughtAt = now
+        empty = a.scene.blank
+        if (empty) return again(now + 1000)
         val old = plan
         if (old != null && phase != Phase.STEP) {
             // 已经在带了：只有来了新主角、或者好很多，才改主意，免得圆点跳来跳去
@@ -249,14 +258,25 @@ class Coach(
     private fun look(title: String) = Cue(Phase.LOOK, title, if (pick != null) "拿稳，我看看怎么拍" else if (done < 2) "圆点一亮，就用圆环去套住它" else "想拍哪个，就点一下哪个")
 
     private fun show(now: Long, hold: Hold): Cue {
-        val p = plan ?: return look(if (pick != null) "好，就拍它" else if (steadyFrom > 0) "拿稳，我看看" else HELLO)
+        val p = plan ?: return look(when {
+            empty -> HELLO
+            pick != null -> "好，就拍它"
+            steadyFrom > 0 -> "拿稳，我看看"
+            else -> HELLO
+        })
         val m = tracker.total
         fun at(x: Float, y: Float) = m.x(x, y) * long / w + .5f to m.y(x, y) * long / h + .5f
         val dot = at(p.x, p.y)
         val corners = p.corners.map { at(it.first, it.second) }
-        val why = Say.why(p.advice).first().let { if (phase == Phase.READY) it.done else it.tip }
+        val why = p.whys.first().let { if (phase == Phase.READY) it.done else it.tip }
         return when (phase) {
-            Phase.GUIDE -> Cue(phase, say(direction(m.x(p.x, p.y), m.y(p.x, p.y), hold.turned), now), why, dot, corners)
+            Phase.GUIDE -> {
+                // 往哪边走，就说哪边的理由
+                val (dx, dy) = m.x(p.x, p.y) to m.y(p.x, p.y)
+                val (side, up) = (if (hold.turned % 180 == 0) dx to dy else dy to dx).let { abs(it.first) to abs(it.second) }
+                if (side > 1.5f * up) p.flat = true else if (up > 1.5f * side) p.flat = false
+                Cue(phase, say(direction(dx, dy, hold.turned), now), (p.whys.firstOrNull { it.flat == null || it.flat == p.flat } ?: p.whys.first()).tip, dot, corners)
+            }
             Phase.ZOOM -> Cue(phase, "对准了，拿稳", why, dot, corners)
             Phase.STEP -> Cue(phase, Say.step(p.advice), if (p.advice.step == Step.BACK) "退不了也没事，等一下我换个拍法" else "走近比放大更清楚", step = p.advice.step)
             Phase.READY -> {

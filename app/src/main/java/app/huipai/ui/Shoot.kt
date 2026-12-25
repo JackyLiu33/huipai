@@ -245,7 +245,7 @@ private fun BoxScope.FocusMark(studio: Studio) {
 @Composable
 private fun BoxScope.JustShot(studio: Studio, onReview: (Compare) -> Unit) {
     var show by remember { mutableStateOf(false) }
-    LaunchedEffect(studio.lastAt) { if (studio.lastAt > 0) { show = true; delay(6500); show = false } }
+    LaunchedEffect(studio.lastAt) { if (studio.lastAt > 0) { show = true; delay(5000); show = false } }
     AnimatedVisibility(show, Modifier.align(Alignment.BottomCenter), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
         val c = studio.last ?: return@AnimatedVisibility
         Row(

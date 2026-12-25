@@ -53,6 +53,7 @@ fun Composer.judge(uri: Uri, photo: Bitmap, pick: Pair<Float, Float>? = null): C
 }
 
 private fun title(a: Advice, tilt: Float) = when {
+    a.scene.blank -> "画面里没拍到什么"
     a.frame != Box.FULL -> Say.why(a).first().tip
     tilt != 0f -> "转正就好看了"
     a.good -> "这张构图很好"

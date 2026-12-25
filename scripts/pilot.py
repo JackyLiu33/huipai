@@ -1,5 +1,5 @@
 # 自动驾驶：像真人一样转动模拟手机，跟着 App 的圆点走。用模拟器的 gRPC 接口控制手机姿态。
-import os, re, subprocess, sys, threading, time, glob
+import math, os, re, subprocess, sys, threading, time, glob
 SDK = os.environ.get('ANDROID_HOME', '')
 proto = next(iter(glob.glob(SDK + '/emulator/lib/emulator_controller.proto')), None)
 os.makedirs('/tmp/pb', exist_ok=True)
@@ -9,10 +9,17 @@ import grpc, emulator_controller_pb2 as pb, emulator_controller_pb2_grpc as rpc
 em = rpc.EmulatorControllerStub(grpc.insecure_channel('localhost:8554'))
 ROT = pb.PhysicalModelValue.PhysicalType.Value('ROTATION')
 POS = pb.PhysicalModelValue.PhysicalType.Value('POSITION')
-pose = [0.0, 0.0, 0.0]
+pose, euler = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
 def hold(p):
+    """p = 抬头、往左转、歪，都是拿手机的人的说法。模拟器要的是绕世界坐标轴依次转的角度，换算一下。"""
     pose[:] = p
-    em.setPhysicalModel(pb.PhysicalModelValue(target=ROT, value=pb.ParameterValue(data=list(p))))
+    a, b, c = map(math.radians, p); ca, sa, cb, sb, cc, sc = math.cos(a), math.sin(a), math.cos(b), math.sin(b), math.cos(c), math.sin(c)
+    r = [[cb * cc + sb * sa * sc, -cb * sc + sb * sa * cc, sb * ca], [ca * sc, ca * cc, -sa], [-sb * cc + cb * sa * sc, sb * sc + cb * sa * cc, cb * ca]]
+    e = [math.degrees(v) for v in (math.atan2(-r[1][2], r[2][2]), math.asin(max(-1, min(1, r[0][2]))), math.atan2(-r[0][1], r[0][0]))]
+    # 同一个姿态有两种写法，选离上一次近的那种，免得模拟器绕一大圈转过去
+    e = min(([v + 360 * round((w - v) / 360) for v, w in zip(k, euler)] for k in (e, [e[0] + 180, 180 - e[1], e[2] + 180])), key=lambda k: sum(abs(v - w) for v, w in zip(k, euler)))
+    euler[:] = e
+    em.setPhysicalModel(pb.PhysicalModelValue(target=ROT, value=pb.ParameterValue(data=e)))
 def glide(to, sec=1.0):
     a = list(pose); n = max(1, int(sec * 30))
     for i in range(1, n + 1):

@@ -79,6 +79,8 @@ class Scene(
     val people: List<Person>,
     /** 主角的框；风景没有。 */
     val box: Box?,
+    /** 主角的位置说得准。靠“显眼”猜出来、重心又偏在框的一边的，就别说它在正中间还是三分之一。 */
+    val sure: Boolean,
     /** 主角连同他骑的、拿的东西，裁的时候要保全。 */
     val keep: Box?,
     val horizon: Float?,
@@ -86,12 +88,16 @@ class Scene(
 ) {
     val hero get() = heroes.first()
     val single get() = heroes.size == 1
+    /** 镜头被挡住、对着白墙：画面里什么都没有。 */
+    val blank = edges.count { it > 5 } < 30
 
     companion object {
         const val GRID = 96
 
         /** @param pick 人点了画面上哪里：就拍那个 */
         fun of(im: Img, models: Models, pick: Pair<Float, Float>? = null): Scene {
+            val edges = edges(im)
+            Scene(im.aspect, Kind.SCENERY, "主角", emptyList(), emptyList(), null, false, null, null, edges).let { if (it.blank) return it }
             val things = models.things(im)
             val people = people(models.bodies(im), things, im.aspect)
             val known = things.filter { Names.interest(it.label) > 0 }
@@ -121,6 +127,7 @@ class Scene(
             val kind: Kind
             var name = if (pick == null) "主角" else "它"
             val box: Box?
+            var sure = true
             var keep: Box? = null
             if (heroes.isNotEmpty()) {
                 kind = if (heroes.size == 1) Kind.PERSON else Kind.GROUP
@@ -134,10 +141,12 @@ class Scene(
                 kind = if (Names.isAnimal(t.label)) Kind.ANIMAL else if (Names.isFood(t.label)) Kind.FOOD else Kind.OBJECT
                 if (t.score > .8f) name = Names.of(t.label) ?: name
             } else {
-                box = glance!!.standout(im.aspect, pick)
+                val part = glance!!.standout(im.aspect, pick)
+                box = part?.box
+                sure = part != null && abs(part.x - part.box.cx) < .04f
                 kind = if (box == null) Kind.SCENERY else Kind.OBJECT
             }
-            return Scene(im.aspect, kind, name, heroes, people, box, keep ?: box, horizon(im), edges(im))
+            return Scene(im.aspect, kind, name, heroes, people, box, sure, keep ?: box, horizon(im), edges)
         }
 
         /** 摆好了要拍的人：够大，或者虽然远但正对着镜头。路过的、远处的不算。 */
@@ -249,7 +258,10 @@ class Scene(
 
 /** 一眼看过去什么最显眼：320×320，每个点 0..1。 */
 private class Glance(private val m: FloatArray) {
-    private class Part(val size: Int, val sure: Float, val box: Box)
+    /** 连成一片的显眼部分。[x] 是重心的左右位置。 */
+    class Part(val size: Int, val sure: Float, val box: Box, val x: Float) {
+        fun with(o: Part) = Part(size + o.size, sure, box.union(o.box), (x * size + o.x * o.size) / (size + o.size))
+    }
 
     private val n = 320
     private val all = m.sumOf { if (it > .5f) it.toDouble() else 0.0 }.toFloat()
@@ -265,7 +277,7 @@ private class Glance(private val m: FloatArray) {
     }
 
     /** 不认识的东西：找出最突出的一块。太散、太满、横贯画面的（山、湖、云）就当没有主角。 */
-    fun standout(aspect: Float, pick: Pair<Float, Float>?): Box? {
+    fun standout(aspect: Float, pick: Pair<Float, Float>?): Part? {
         val seen = BooleanArray(n * n) { m[it] <= .5f }
         val stack = IntArray(n * n)
         val parts = ArrayList<Part>()
@@ -273,6 +285,7 @@ private class Glance(private val m: FloatArray) {
             var top = 0
             var size = 0
             var sum = 0f
+            var across = 0f
             var x1 = n; var y1 = n; var x2 = 0; var y2 = 0
             stack[top++] = i
             seen[i] = true
@@ -280,28 +293,29 @@ private class Glance(private val m: FloatArray) {
                 val p = stack[--top]
                 val x = p % n
                 val y = p / n
-                size++; sum += m[p]
+                size++; sum += m[p]; across += x
                 x1 = min(x1, x); x2 = max(x2, x + 1); y1 = min(y1, y); y2 = max(y2, y + 1)
                 if (x > 0 && !seen[p - 1]) { seen[p - 1] = true; stack[top++] = p - 1 }
                 if (x < n - 1 && !seen[p + 1]) { seen[p + 1] = true; stack[top++] = p + 1 }
                 if (y > 0 && !seen[p - n]) { seen[p - n] = true; stack[top++] = p - n }
                 if (y < n - 1 && !seen[p + n]) { seen[p + n] = true; stack[top++] = p + n }
             }
-            parts += Part(size, sum / size, Box(x1 / 320f, y1 / 320f, x2 / 320f, y2 / 320f))
+            parts += Part(size, sum / size, Box(x1 / 320f, y1 / 320f, x2 / 320f, y2 / 320f), across / size / 320f)
         }
         if (pick != null) {
             val near = Box(pick.first - .12f, pick.second - .12f * aspect, pick.first + .12f, pick.second + .12f * aspect).clip()
-            return parts.filter { pick in it.box && it.box.area < .7f }.maxByOrNull { it.size }?.box?.union(near) ?: near
+            val box = parts.filter { pick in it.box && it.box.area < .7f }.maxByOrNull { it.size }?.box?.union(near) ?: near
+            return Part(0, 1f, box, box.cx)
         }
         val first = parts.maxByOrNull { it.size * (1 - .6f * hypot(it.box.cx - .5f, it.box.cy - .5f)) } ?: return null
         if (first.sure < .8f || first.size < .004f * n * n) return null
         // 挨得近的几块算一个（一排树、一束花），离得远的是别的东西
-        var box = first.box
-        val reach = .35f * sqrt(box.area)
+        var all = first
+        val reach = .35f * sqrt(first.box.area)
         val rest = parts.filter { it !== first && it.size > .3f * first.size }.toMutableList()
-        while (true) box = box.union((rest.find { it.box.gap(box) < reach } ?: break).also { rest -= it }.box)
+        while (true) all = all.with((rest.find { it.box.gap(all.box) < reach } ?: break).also { rest -= it })
         fun across(b: Box) = b.area > .7f || b.w > .5f && (b.x1 < .015f || b.x2 > .985f) || b.w * aspect > 4.5f * b.h
-        return listOf(box, first.box).firstOrNull { !across(it) }
+        return listOf(all, first).firstOrNull { !across(it.box) }
     }
 }
 

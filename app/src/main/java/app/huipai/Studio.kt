@@ -267,7 +267,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
                     val uri = r.savedUri!!
                     brain.execute {
                         val shot = Photos.load(act, uri, 1600)
-                        val c = if (plan != null && first != null) followed(uri, first.bitmap(), shot, Say.why(plan.advice)) else composer.judge(uri, shot, pick)
+                        val c = if (plan != null && first != null) followed(uri, first.bitmap(), shot, plan.whys) else composer.judge(uri, shot, pick)
                         act.runOnUiThread { last = c; lastAt = SystemClock.elapsedRealtime() }
                     }
                 }
