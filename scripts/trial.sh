@@ -17,9 +17,10 @@ pip install -q pillow 2>/dev/null
 adb shell settings put global hide_error_dialogs 1
 adb install -r app/build/outputs/apk/release/*.apk || exit 1
 adb logcat -G 8M; adb logcat -c
+sleep 15   # 等模拟手机自己的桌面缓过来
 
 echo "== 1. 第一次打开"
-adb shell am start -W -n $PKG/.MainActivity | grep -E "Status|TotalTime"; sleep 4; shot 01-welcome
+adb shell am start -W -n $PKG/.MainActivity | grep -E "Status|TotalTime"; sleep 4; python3 scripts/pilot.py clear; shot 01-welcome
 adb shell pm grant $PKG android.permission.CAMERA; adb shell am force-stop $PKG
 
 echo "== 2. 跟着圆点走"
@@ -34,7 +35,7 @@ for f in person coffee rocket; do
   ID=$(adb shell content query --uri content://media/external/images/media --projection _id --where "_display_name=\'$f.jpg\'" | grep -oE "_id=[0-9]+" | tail -1 | cut -d= -f2)
   echo "$f id=$ID"
   adb shell am start -W -a android.intent.action.SEND -d content://media/external/images/media/$ID -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/$ID --grant-read-uri-permission -n $PKG/.MainActivity > /dev/null
-  for k in $(seq 1 25); do sleep 1; adb shell uiautomator dump /data/local/tmp/u.xml >/dev/null 2>&1; adb shell cat /data/local/tmp/u.xml | grep -q 再看一张旧照 && break; done; sleep 1; shot 3$i-$f
+  for k in $(seq 1 25); do sleep 1; adb shell uiautomator dump /data/local/tmp/u.xml >/dev/null 2>&1; adb shell cat /data/local/tmp/u.xml | grep -q 再看一张旧照 && break; done; python3 scripts/pilot.py clear; sleep 1; shot 3$i-$f
   adb shell input keyevent KEYCODE_BACK; sleep 1
 done
 

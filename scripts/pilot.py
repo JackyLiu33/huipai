@@ -17,6 +17,7 @@ def glide(to, sec=1.0):
     for i in range(1, n + 1):
         k = i / n; k = k * k * (3 - 2 * k); hold([x + (y - x) * k for x, y in zip(a, to)]); time.sleep(1 / 30)
 def shot(name):
+    screen()
     d = subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout; open('/tmp/s.png', 'wb').write(d)
     from PIL import Image; Image.open('/tmp/s.png').convert('RGB').resize((540, 1200)).save(f'/tmp/shots/{name}.jpg', quality=85)
 sh = lambda *a: subprocess.run(['adb', 'shell', *a], capture_output=True, text=True).stdout
@@ -27,8 +28,16 @@ def listen():
         m = re.search(r'phase=(\S+) dot=(\S+?),(\S+)', l)
         if m: last.update(phase=m[1], x=None if m[2] == 'null' else float(m[2]), y=None if m[3] == 'null' else float(m[3]), raw=l.strip(), at=time.time(), n=last.get('n', 0) + 1)
 threading.Thread(target=listen, daemon=True).start()
+def screen():
+    """读屏幕上的字。模拟手机太慢时系统会弹“某某 isn't responding”挡住屏幕，和我们无关，关掉再读。"""
+    for _ in range(4):
+        sh('uiautomator', 'dump', '/data/local/tmp/ui.xml'); x = sh('cat', '/data/local/tmp/ui.xml')
+        m = re.search(r'text="(?:Close app|Wait)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+        if 'responding' not in x or not m: return x
+        a, b, c, d = map(int, m.groups()); sh('input', 'tap', str((a + c) // 2), str((b + d) // 2)); time.sleep(1.5)
+    return x
 def tap_text(t):
-    sh('uiautomator', 'dump', '/data/local/tmp/ui.xml'); x = sh('cat', '/data/local/tmp/ui.xml')
+    x = screen()
     for m in re.finditer(r'<node [^>]*>', x):
         if f'text="{t}"' in m[0] or f'content-desc="{t}"' in m[0]:
             a, b, c, d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', m[0]).groups()); sh('input', 'tap', str((a + c) // 2), str((b + d) // 2)); return True
@@ -48,7 +57,9 @@ def drive(limit, seen):
         if ph in ('READY', 'HELP_READY'):
             print('   走法 ', '  '.join(f'{a}s {b}' for a, b, _ in trace)); return time.time() - t0
     print('   没走成', trace[-6:]); return None
-if sys.argv[1] == 'live':
+if sys.argv[1] == 'clear':
+    screen()
+elif sys.argv[1] == 'live':
     hold([-5, 0, 0]); time.sleep(1)
     print(sh('am', 'start', '-W', '-n', 'app.huipai/.MainActivity')); time.sleep(8); print('第一条', last.get('raw'), '条数', last.get('n'))
     n0, t0 = last.get('n', 0), time.time(); time.sleep(3); print('每秒帧数', round((last.get('n', 0) - n0) / (time.time() - t0), 1))
@@ -56,7 +67,7 @@ if sys.argv[1] == 'live':
         glide([p, y, 0], 1.0); time.sleep(.4); r = drive(45, f'2{i}-a-guide'); time.sleep(.6); shot(f'2{i}-b-{"ready" if r else "stuck"}'); print(f'朝向 {y}：', r and round(r, 1), '|', last.get('raw'))
     glide([-5, 0, 12], .8); time.sleep(1); shot('2a-tilted'); print('歪着拿：', last.get('raw')); glide([-5, 0, 0], .5)
     glide([-5, 0, 90], .8); r = drive(25, ''); shot('2b-landscape'); print('横着拿：', last.get('raw')); glide([-5, 0, 0], .8); time.sleep(2)
-    drive(40, ''); print('按快门', tap_text('拍照')); [time.sleep(1) for _ in range(20) if '点开看' not in sh('sh', '-c', 'uiautomator dump /data/local/tmp/ui.xml >/dev/null; cat /data/local/tmp/ui.xml')]; shot('2c-justshot'); tap_text('刚拍的'); time.sleep(1.5); shot('2d-review'); sh('input', 'keyevent', 'KEYCODE_BACK')
+    drive(40, ''); print('按快门', tap_text('拍照')); [time.sleep(1) for _ in range(20) if '点开看' not in screen()]; shot('2c-justshot'); tap_text('刚拍的'); time.sleep(1.5); shot('2d-review'); sh('input', 'keyevent', 'KEYCODE_BACK')
     time.sleep(1); tap_text('更多'); time.sleep(1); shot('2e-more'); sh('input', 'keyevent', 'KEYCODE_BACK')
 else:
     hold([-5, 20, 0]); time.sleep(1.5); tap_text('请人帮拍'); time.sleep(1.5); shot('41-set'); tap_text('定好了，交给对方'); time.sleep(1.5); shot('42-same')
