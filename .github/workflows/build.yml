@@ -61,7 +61,7 @@ jobs:
           cores: 4
           ram-size: 4096M
           disable-animations: false
-          emulator-options: -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -camera-back virtualscene -virtualscene-poster wall=${{ github.workspace }}/scripts/photos/poster.png -grpc 8554
+          emulator-options: -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -camera-back virtualscene -camera-front emulated -virtualscene-poster wall=${{ github.workspace }}/scripts/photos/poster.png -grpc 8554
           script: bash scripts/trial.sh
 
       - name: Build phone APK

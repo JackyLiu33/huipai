@@ -10,10 +10,10 @@ import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import android.util.Size
 import android.view.Surface
 import java.io.File
 import java.nio.ByteBuffer
@@ -40,19 +40,21 @@ fun clock(ns: Long): Long {
 class Bit(val data: ByteArray, val time: Long, val key: Boolean)
 
 /**
- * 实况：取景时一直录着，但只在内存里留最近三秒多；按了快门，再等一会儿，把前后各一秒半截出来。没按快门的，过一会儿就丢掉。
+ * 实况：取景时一直录着（调过色、匀过皮肤的画面），但只在内存里留最近三秒多；按了快门，再等一会儿，把前后各一秒半截出来。没按快门的，过一会儿就丢掉。
  * 做法来自 Google 的 Grafika（Apache 2.0）：硬件编码器一直转着，压好的画面排成一队，旧的从队头丢掉，要用时从关键帧开始截。
  * 声音量小，先留原样的，截下来以后再压缩。
  */
-class Live(size: Size, sound: Boolean) {
+class Live(w: Int, h: Int, sound: Boolean) {
     private class Wish(val at: Long, val turn: Int, val done: CompletableFuture<Piece?>)
 
     private val handler = HandlerThread("live").apply { start() }.let { Handler(it.looper) }
     private val frames = ArrayDeque<Bit>()
     private val wishes = ArrayList<Wish>()
     private var look: MediaFormat? = null
+    /** 上一个关键帧（或者上次催）是什么时候。 */
+    private var begun = 0L
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-    /** 相机往这里送画面。 */
+    /** 画面送到这里，见 Glass.film。 */
     val surface: Surface
 
     init {
@@ -63,14 +65,17 @@ class Live(size: Size, sound: Boolean) {
             override fun onOutputBufferAvailable(c: MediaCodec, i: Int, b: MediaCodec.BufferInfo) {
                 if (b.size > 0 && b.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                     val now = clock(b.presentationTimeUs * 1000)
-                    frames += Bit(c.getOutputBuffer(i)!!.bytes(b), now, b.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+                    val key = b.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                    frames += Bit(c.getOutputBuffer(i)!!.bytes(b), now, key)
+                    // 只能从关键帧开始截。暗的时候一秒没几帧，编码器按帧数算，隔好几秒才给一个：催它
+                    if (key || now > begun + 1_000_000) { if (!key) c.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }); begun = now }
                     while (frames.first().time < now - KEEP) frames.removeFirst()
                     wishes.filter { it.at + SIDE <= now }.forEach(::finish)
                 }
                 c.releaseOutputBuffer(i, false)
             }
         }, handler)
-        codec.configure(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, size.width, size.height).apply {
+        codec.configure(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, 14_000_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, 30)

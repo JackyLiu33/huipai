@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -22,7 +23,6 @@ import android.os.HandlerThread
 import android.util.Log
 import android.util.Size
 import android.view.Surface
-import android.view.SurfaceHolder
 import android.view.SurfaceView
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
@@ -42,21 +42,24 @@ import kotlin.math.roundToLong
 class Take(val jpeg: ByteArray?, val burst: Burst?, val shots: List<CaptureResult>, val seen: CaptureResult, val live: CompletableFuture<Piece?>?, val time: Long)
 
 /**
- * 相机。直接用系统的 Camera2：要自己定每一张的曝光、还要拿感光元件的原始数据，现成的库做不到。
- * 平时出三路画面：屏幕上的预览、看构图用的小图、等着拍的原始数据；手机给得起的话，再加一路它自己洗的照片保底。
- * 开着实况时，预览那一路同时送给录像用。
+ * 相机，前置后置各一个。直接用系统的 Camera2：要自己定每一张的曝光、还要拿感光元件的原始数据，现成的库做不到。
+ * 平时出三路画面：给人看的（先送到 [glass] 调色，再分给屏幕和实况）、看构图用的小图、等着拍的原始数据；手机给得起的话，再加一路它自己洗的照片保底。
+ * @param selfie 是不是前置的
  * @param eyes 看小图用的线程
  */
-class Cam(context: Context, private val eyes: Executor, private val look: (Glimpse) -> Unit) : SurfaceHolder.Callback {
+class Cam(context: Context, val selfie: Boolean, private val eyes: Executor, private val look: (Glimpse) -> Unit) {
     private val manager = context.getSystemService(CameraManager::class.java)
     private val handler = HandlerThread("cam").apply { start() }.let { Handler(it.looper) }
     private val run = Executor { handler.post(it) }
 
-    private val id = manager.cameraIdList.first { manager.getCameraCharacteristics(it)[CameraCharacteristics.LENS_FACING] == CameraMetadata.LENS_FACING_BACK }
+    private val id = manager.cameraIdList.first { manager.getCameraCharacteristics(it)[CameraCharacteristics.LENS_FACING] == if (selfie) CameraMetadata.LENS_FACING_FRONT else CameraMetadata.LENS_FACING_BACK }
     val lens = manager.getCameraCharacteristics(id)
     private val sizes = lens[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]!!
     /** 画面顺时针转多少度，才和手机竖着拿时的屏幕一致。 */
-    val turn = lens[CameraCharacteristics.SENSOR_ORIENTATION]!!
+    private val turn = lens[CameraCharacteristics.SENSOR_ORIENTATION]!!
+    /** 手机横了 [turned] 度时，转多少度才正。前置的镜头对着人，方向是反的。 */
+    private fun upright(turned: Int) = (turn + if (selfie) 360 - turned else turned) % 360
+    val flashes = lens[CameraCharacteristics.FLASH_INFO_AVAILABLE] == true
     val range = lens[CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE]!!.let { it.lower..it.upper }
     private val area = lens[CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE]!!
     /** 原始数据要多大的。超过两千五百万像素的不要：好几张一起合成，内存放不下。 */
@@ -64,10 +67,10 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
         biggest(sizes.getOutputSizes(ImageFormat.RAW_SENSOR)?.filter { it.width * it.height < 25_000_000 }?.toTypedArray()) else null
     private val still = biggest(sizes.getOutputSizes(ImageFormat.JPEG))!!
     /** 模拟手机没有录像用的芯片，全靠算，画面小一点才转得动。 */
-    private val previews = sizes.getOutputSizes(SurfaceHolder::class.java).filter { fits(it) && it.height <= if (BuildConfig.TRIAL) 480 else 1080 }.sortedByDescending { it.width }
+    private val preview = sizes.getOutputSizes(SurfaceTexture::class.java).filter { fits(it) && it.height <= if (BuildConfig.TRIAL) 480 else 1080 }.maxBy { it.width }
 
-    val view = SurfaceView(context).also { it.holder.addCallback(this); it.holder.setFixedSize(previews[0].width, previews[0].height) }
-    private var surface: Surface? = null
+    val glass = Glass(preview)
+    val view = SurfaceView(context).also { it.holder.addCallback(glass); it.holder.setFixedSize(preview.height, preview.width) }
     private var wanted = false
     private var opening = false
     private var device: CameraDevice? = null
@@ -80,10 +83,6 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
     private var lively = false
     private var hears = false
     private var live: Live? = null
-    /** 这台手机答应了一边拍一边录，真录起来却出错：以后不录了，拍照要紧。 */
-    private var clumsy = false
-    /** 人看得到的画面送到哪里：屏幕，还有录像。 */
-    private val screen get() = listOfNotNull(surface, live?.surface).toTypedArray()
     /** 连拍中间插几张平常的画面，实况才不会卡住。有的手机换一次曝光要过好几张才生效，那就不能插。 */
     private var mixes = BuildConfig.TRIAL || lens[CameraCharacteristics.SYNC_MAX_LATENCY] == CameraMetadata.SYNC_MAX_LATENCY_PER_FRAME_CONTROL
 
@@ -103,17 +102,13 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
     var flash = false
     private var focus: MeteringRectangle? = null
 
-    /** 想要实况，手机不答应。 */
-    var refuses = false
-        private set
-
     /** 拍照方式，写在「更多」里。 */
     var way = "相机还没打开过"
         private set
 
     /** 这个镜头的底细，找毛病用。 */
     val about get() = "镜头 $id ${lens.physicalCameraIds} 现在 $now 主 $home，等级 ${lens[CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL]} 能力 ${lens[CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES]?.toList()} " +
-        "延迟 ${lens[CameraCharacteristics.SYNC_MAX_LATENCY]}，变焦 $range，原始 ${sizes.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList()} 照片 $still 预览 ${previews[0]}，第 $at 种组合，插画面 $mixes"
+        "延迟 ${lens[CameraCharacteristics.SYNC_MAX_LATENCY]}，变焦 $range，原始 ${sizes.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList()} 照片 $still 预览 $preview，第 $at 种组合，插画面 $mixes"
 
     private fun fits(s: Size) = abs(s.width * 3 - s.height * 4) <= s.width / 50
     private fun biggest(all: Array<Size>?) = all?.filter(::fits)?.ifEmpty { all.toList() }?.maxByOrNull { it.width.toLong() * it.height }
@@ -122,33 +117,25 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
 
     fun start() = handler.post { wanted = true; open() }
 
-    /** 正拍着的话，拍完再关。 */
-    fun stop() = handler.post { wanted = false; if (taking == null) close() }
+    /** 正拍着的话，拍完再关。关好了做 [then]：前置后置换着用时，有的手机要等一个关了才肯开另一个。 */
+    fun stop(then: () -> Unit = {}) = handler.post { wanted = false; closed = then; if (taking == null) close() }
 
-    override fun surfaceCreated(h: SurfaceHolder) = Unit
-
-    override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, height: Int) {
-        handler.post { if (surface != h.surface || session == null) { surface = h.surface; if (device == null) open() else connect(0) } }
-    }
-
-    override fun surfaceDestroyed(h: SurfaceHolder) {
-        handler.post { surface = null; close() }
-    }
+    private var closed = {}
 
     @SuppressLint("MissingPermission")
     private fun open() {
-        if (!wanted || opening || surface == null || device != null) return
+        if (!wanted || opening || device != null) return
         opening = true
         try {
             manager.openCamera(id, run, object : CameraDevice.StateCallback() {
                 override fun onOpened(d: CameraDevice) {
                     opening = false
-                    if (!wanted || surface == null) return d.close()
+                    if (!wanted) return d.close()
                     device = d
                     connect(0)
                 }
                 override fun onDisconnected(d: CameraDevice) = lost(d)
-                override fun onError(d: CameraDevice, error: Int) { if (live != null) clumsy = true; lost(d) }
+                override fun onError(d: CameraDevice, error: Int) = lost(d)
             })
         } catch (e: CameraAccessException) {
             opening = false
@@ -172,50 +159,52 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
         device?.close()
         device = null
         shut()
+        if (!wanted) { closed(); closed = {} }
     }
 
     /** 小图那一路在自己的线程上关，免得正看着就没了。 */
     private fun shut() {
         readers.forEach { r -> if (r.imageFormat == ImageFormat.YUV_420_888) eyes.execute { r.close() } else r.close() }
         readers = emptyList()
-        live?.close()
-        live = null
+        roll(false)
     }
-
-    private class Way(val live: Boolean, val raw: Boolean, val jpeg: Boolean)
 
     /** 要哪几样，从最想要的排起。 */
-    private val ways get() = buildList {
-        val lives = if (lively && !clumsy) listOf(true, false) else listOf(false)
-        if (raw != null) for (l in lives) { add(Way(l, true, true)); add(Way(l, true, false)) }
-        for (l in lives) add(Way(l, false, true))
-    }
+    private class Way(val raw: Boolean, val jpeg: Boolean)
+    private val ways = listOf(Way(true, true), Way(true, false), Way(false, true)).filter { raw != null || !it.raw }
 
     /** 实况开关。[sound]：录不录声音。 */
     fun live(on: Boolean, sound: Boolean) = handler.post {
         if (on == lively && sound == hears) return@post
         lively = on
         hears = sound
-        connect(0)
+        if (session != null) roll(on)
+    }
+
+    /** 开始录、不录了。 */
+    private fun roll(on: Boolean) {
+        glass.film(null)
+        live?.close()
+        // 手机同时在录别的，录像的芯片可能不够用
+        live = if (on) try { Live(preview.height, preview.width, hears) } catch (e: IOException) { null } catch (e: RuntimeException) { null } else null
+        live?.let { glass.film(it.surface, preview.height, preview.width) }
     }
 
     /** 一样样试：最好是原始数据、照片、实况都有；手机不答应，就少要一样。 */
     private fun connect(step: Int) {
         val d = device ?: return
-        val out = surface ?: return
         val way = ways.getOrNull(step) ?: return lost(d)
         val mine = ++tries
         if (step == 0) best = -1
         session = null
         shut()
-        if (way.live) live = try { Live(previews[0], hears) } catch (e: IOException) { null } catch (e: RuntimeException) { null } ?: return connect(step + 1)
         readers = listOfNotNull(
             ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3),
             raw?.takeIf { way.raw }?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.RAW_SENSOR, 6) },
             still.takeIf { way.jpeg }?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 2) },
         )
         // 来不及看的帧直接跳过，只看最新的
-        small.setOnImageAvailableListener({ r -> eyes.execute { r.acquireLatestImage()?.use { Glimpse(it, turn) }?.let { glimpse = it; look(it) } } }, handler)
+        small.setOnImageAvailableListener({ r -> eyes.execute { r.acquireLatestImage()?.use { Glimpse(it, turn, selfie) }?.let { glimpse = it; look(it) } } }, handler)
         rawReader?.setOnImageAvailableListener({ r -> r.acquireNextImage()?.use { i -> taking?.raw(i) } }, handler)
         jpegReader?.setOnImageAvailableListener({ r -> r.acquireNextImage()?.use { i -> taking?.jpeg(i.planes[0].buffer.let { b -> ByteArray(b.remaining()).also(b::get) }) } }, handler)
         val done = object : CameraCaptureSession.StateCallback() {
@@ -224,17 +213,15 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
                 session = s
                 at = step
                 if (best < 0) best = step
-                refuses = lively && live == null
-                this@Cam.way = (if (!way.raw) "单张" else if (way.jpeg) "连拍合成，另有单张保底" else "连拍合成") + if (!lively) "" else if (refuses) "，录不了实况" else if (hears) "，实况" else "，实况没声音"
-                Log.i("Huipai", "camera way=$step live=${way.live} raw=${way.raw} $raw jpeg=${way.jpeg} $still preview=${previews[0]}")
+                if (lively) roll(true)
+                this@Cam.way = (if (!way.raw) "单张" else if (way.jpeg) "连拍合成，另有单张保底" else "连拍合成") + if (!lively) "" else if (live == null) "，录不了实况" else if (hears) "，实况" else "，实况没声音"
+                Log.i("Huipai", "camera selfie=$selfie way=$step live=${live != null} raw=${way.raw} $raw jpeg=${way.jpeg} $still preview=$preview")
                 repeat()
             }
             override fun onConfigureFailed(s: CameraCaptureSession) { if (mine == tries) connect(step + 1) }
         }
         try {
-            // 预览和录像用同一路画面：相机只出一份，系统分给两边
-            val shown = OutputConfiguration(out).apply { live?.let { enableSurfaceSharing(); addSurface(it.surface) } }
-            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(shown) + readers.map { OutputConfiguration(it.surface) }, run, done)
+            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, (listOf(glass.surface) + readers.map { it.surface }).map(::OutputConfiguration), run, done)
             val fits = try { d.isSessionConfigurationSupported(config) } catch (e: UnsupportedOperationException) { true }      // 说不准就直接试
             if (fits || step == ways.size - 1) d.createCaptureSession(config) else connect(step + 1)
         } catch (e: CameraAccessException) {
@@ -255,7 +242,7 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
         set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
     }
 
-    private fun usual() = request(CameraDevice.TEMPLATE_PREVIEW, *screen, small.surface)
+    private fun usual() = request(CameraDevice.TEMPLATE_PREVIEW, glass.surface, small.surface)
 
     private fun repeat() = safely { it.setRepeatingRequest(usual().build(), watch, handler) }
 
@@ -290,8 +277,9 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
 
     fun light(on: Boolean) = handler.post { flash = on; repeat() }
 
-    /** 对焦、测光都对着画面上的 (x, y)，竖着看的 0..1。过几秒自己放开。 */
-    fun focusOn(x: Float, y: Float) = handler.post {
+    /** 对焦、测光都对着屏幕上的这一点，竖着看的 0..1。过几秒自己放开。 */
+    fun focusOn(sx: Float, y: Float) = handler.post {
+        val x = if (selfie) 1 - sx else sx
         val (u, v) = when (turn) { 90 -> y to 1 - x; 270 -> 1 - y to x; 180 -> 1 - x to 1 - y; else -> x to y }
         val r = min(area.width(), area.height()) / 12
         val cx = area.left + (u * area.width()).toInt()
@@ -309,7 +297,7 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
 
     /** 正在拍的这一次：等照片、等原始数据，齐了就交出去。 */
     private inner class Taking(val seen: CaptureResult, val burst: Burst?, val frames: Int, val wantJpeg: Boolean, turned: Int, val done: (Take?) -> Unit) : CameraCaptureSession.CaptureCallback() {
-        val piece = live?.cut((turn + turned) % 360)
+        val piece = live?.cut(turned)
         var jpeg: ByteArray? = null
         var time = 0L
         val shots = ArrayList<CaptureResult>()
@@ -349,8 +337,7 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
         val none = taking?.burst?.size == 0
         taking?.finish()
         if (!wanted) return@Runnable close()
-        // 要了原始数据却一张没来：先试试不录像；还是没有，那就是这台手机给不了，以后用它自己洗的
-        if (none && live != null) { clumsy = true; connect(0) } else if (none) best = ways.indexOfFirst { !it.raw }
+        if (none) best = ways.indexOfFirst { !it.raw }      // 要了原始数据却一张没来：这台手机给不了，以后用它自己洗的
     }
 
     /**
@@ -366,7 +353,7 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
             val look = g.tint()
             val e = expose(seen, look.hot, steady)
             val wantJpeg = jpegReader != null
-            val t = Taking(seen, Burst(lens, raw!!.width, raw.height, zoom, (turn + turned) % 360, look), e.frames, wantJpeg, turned, done)
+            val t = Taking(seen, Burst(lens, raw!!.width, raw.height, zoom, upright(turned), look), e.frames, wantJpeg, turned, done)
             taking = t
             val rawRequest = request(CameraDevice.TEMPLATE_STILL_CAPTURE, rawReader!!.surface).apply {
                 set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
@@ -394,9 +381,9 @@ class Cam(context: Context, private val eyes: Executor, private val look: (Glimp
         }
     }
 
-    private fun picture(turned: Int) = request(CameraDevice.TEMPLATE_STILL_CAPTURE, jpegReader!!.surface, *if (live != null) screen + small.surface else emptyArray()).apply {
+    private fun picture(turned: Int) = request(CameraDevice.TEMPLATE_STILL_CAPTURE, jpegReader!!.surface, *if (live != null) arrayOf(glass.surface, small.surface) else emptyArray()).apply {
         setTag(JPEG)
-        set(CaptureRequest.JPEG_ORIENTATION, (turn + turned) % 360)
+        set(CaptureRequest.JPEG_ORIENTATION, upright(turned))
         set(CaptureRequest.JPEG_QUALITY, 96.toByte())
     }.build()
 

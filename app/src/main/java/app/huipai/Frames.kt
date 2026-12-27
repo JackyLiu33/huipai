@@ -11,8 +11,8 @@ import kotlin.math.pow
 /** 预览此刻的明暗和颜色：64×48 格，线性 RGB，方向和感光元件一致。[hot] 是亮得发白的地方占多少。 */
 class Tint(val w: Int, val h: Int, val rgb: FloatArray, val hot: Float)
 
-/** 一帧画面，640×480，从相机那里抄下来的。[turn] 是顺时针转多少度，才和手机竖着拿时的屏幕一致。 */
-class Glimpse(p: Image, private val turn: Int) {
+/** 一帧画面，640×480，从相机那里抄下来的。[turn] 是顺时针转多少度，才和手机竖着拿时的屏幕一致；[mirror]：前置的，和照镜子一样左右翻过来。 */
+class Glimpse(p: Image, private val turn: Int, private val mirror: Boolean) {
     val time = p.timestamp
     private val w = p.width
     private val h = p.height
@@ -42,11 +42,11 @@ class Glimpse(p: Image, private val turn: Int) {
         })
     }
 
-    /** 看构图用的彩色图，转成人看到的正方向。@param turned 手机顺时针横了多少度 */
-    fun upright(turned: Int): Img {
-        val t = (turn + turned) % 360
-        val (tw, th) = if (t % 180 == 0) w to h else h to w
-        return Img(tw, th, IntArray(tw * th) { i -> source(i % tw, i / tw, w, h, t, ::color) })
+    /** 看构图用的彩色图，转成人在屏幕上看到的正方向。@param turned 手机顺时针横了多少度 @param step 隔几个点取一个 */
+    fun upright(turned: Int, step: Int = 1): Img {
+        val t = (turn + if (mirror) 360 - turned else turned) % 360
+        val (tw, th) = if (t % 180 == 0) w / step to h / step else h / step to w / step
+        return Img(tw, th, IntArray(tw * th) { i -> source(if (mirror) tw - 1 - i % tw else i % tw, i / tw, w / step, h / step, t) { x, y -> color(x * step, y * step) } })
     }
 
     fun tint(): Tint {

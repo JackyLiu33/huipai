@@ -1,5 +1,9 @@
 package app.huipai.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -10,11 +14,15 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +31,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -32,7 +41,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -49,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -56,28 +69,130 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.huipai.Compare
 import app.huipai.Fix
 import app.huipai.Fixed
+import app.huipai.Made
 import app.huipai.Photos
 import app.huipai.R
 import app.huipai.Studio
+import app.huipai.brain.Caption
+import app.huipai.brain.Look
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-/** 对比和诊断：原图、建议构图并排，毛病在哪、为什么那样更好。点「一键改好」就真的改出来。 */
+/** 看一张照片。会拍拍的，看成片：换色调、配文案、发出去；旧照片，讲讲毛病，点「一键改好」就真的改出来。 */
 @Composable
-fun Review(c: Compare, studio: Studio, onAnother: () -> Unit, onClose: () -> Unit) {
+fun Review(c: Compare, studio: Studio, onAnother: () -> Unit, onClose: () -> Unit) = if (c.made != null) Finished(c, c.made, studio, onAnother, onClose) else Old(c, studio, onAnother, onClose)
+
+/** 整页的架子：左上角关掉，中间能往下翻，按钮一直在最下面。 */
+@Composable
+private fun Page(onClose: () -> Unit, buttons: @Composable ColumnScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    BackHandler(onBack = onClose)
+    Column(Modifier.fillMaxSize().background(C.page).safeDrawingPadding()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) { RoundButton(R.drawable.ic_close, "关闭", onClick = onClose) }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), content = content)
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), Arrangement.spacedBy(10.dp), content = buttons)
+    }
+}
+
+/** 交给别的 App：微信、Instagram…… */
+private fun Context.send(uri: Uri) = startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "发到哪里"))
+
+@Composable
+private fun Finished(c: Compare, first: Made, studio: Studio, onAnother: () -> Unit, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var m by remember { mutableStateOf(first) }
+    var busy by remember { mutableStateOf(false) }
+    var held by remember { mutableStateOf(false) }
+    fun change(look: Look?, plain: Boolean) {
+        busy = true
+        studio.redo(m, look, plain) {
+            if (it != null) m = it else Toast.makeText(context, "没换成，这张照片可能已经删了", Toast.LENGTH_LONG).show()
+            busy = false
+        }
+    }
+    Page(onClose, {
+        BigButton(if (busy) "正在换…" else "发出去", on = !busy) { context.send(m.shot.uri) }
+        BigButton("修一张旧照片", color = C.raised, ink = C.text, onClick = onAnother)
+    }) {
+        val film by film(m.shot.uri)
+        Box(Modifier.fillMaxWidth(), Alignment.Center) {
+            Alone(m.view, if (busy) .5f else 1f, m.before.takeIf { held }, film?.let { m.shot.uri to it })
+            if (busy) CircularProgressIndicator(color = C.amber)
+        }
+        T("按住这里看原图", 13, Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp).clip(CircleShape).background(C.card).pointerInput(Unit) { detectTapGestures(onPress = { held = true; tryAwaitRelease(); held = false }) }.padding(horizontal = 18.dp, vertical = 8.dp), C.dim)
+        Strip(studio, m.before, Look.of(m.scene, m.face), m.look, m.plain, busy, { change(m.look, true) }) { change(it, false) }
+        Captions { studio.captions(c, m.scene, m.face, it) }
+        if (m.did.isNotEmpty()) Part("帮你做了什么") { for (d in m.did.values) Line(R.drawable.ic_check, C.green, d) }
+        if (c.after != null) Part(c.title) {
+            Row(Modifier.padding(vertical = 6.dp), Arrangement.spacedBy(10.dp)) { Shown(c.before, c.beforeName, C.dim, Modifier.weight(1f)); Shown(c.after, c.afterName, C.green, Modifier.weight(1f)) }
+            for (p in c.points) Line(R.drawable.ic_check, C.green, p)
+        }
+        else if (c.points.isNotEmpty()) Part(c.title) { for (p in c.points) Line(R.drawable.ic_check, C.green, p) }
+        Faults(c)
+        T("原图在会拍里留 ${Photos.DAYS} 天，点上面的「原图」随时能换回去", 13, Modifier.padding(vertical = 16.dp), C.faint)
+    }
+}
+
+/** 色调：每一种都先在这张照片的小样上试给人看。[plain]：现在是原图；[onPlain] 是换回原图，旧照片没有这一项。 */
+@Composable
+private fun Strip(studio: Studio, photo: Bitmap, fit: Look, look: Look?, plain: Boolean, busy: Boolean, onPlain: (() -> Unit)?, onPick: (Look?) -> Unit) {
+    var samples by remember { mutableStateOf(emptyMap<Look, Bitmap>()) }
+    LaunchedEffect(photo) { studio.samples(photo) { samples = it } }
+    @Composable
+    fun Sample(b: Bitmap?, name: String, on: Boolean, pick: () -> Unit) = Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = !busy && !on, onClick = pick).padding(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(58.dp, 72.dp).clip(RoundedCornerShape(10.dp)).background(C.card).border(2.dp, if (on) C.amber else Color.Transparent, RoundedCornerShape(10.dp))) {
+            if (b != null) Image(remember(b) { b.asImageBitmap() }, name, Modifier.fillMaxSize().padding(2.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+        }
+        T(name, 12, Modifier.padding(top = 4.dp), if (on) C.amber else C.dim, bold = on)
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 14.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+        if (onPlain != null) Sample(photo, "原图", plain, onPlain)
+        Sample(samples[fit], "自动", !plain && look == null) { onPick(null) }
+        for (l in Look.entries) Sample(samples[l], l.title, !plain && look == l) { onPick(l) }
+    }
+}
+
+/** 文案：各种风格各一条，点一下就复制。不满意就换一批。 */
+@Composable
+private fun Captions(get: (Int) -> List<Caption>) {
+    val context = LocalContext.current
+    var round by remember { mutableIntStateOf(0) }
+    var copied by remember { mutableStateOf<Caption?>(null) }
+    val all = remember(round) { get(round) }
+    Column(Modifier.padding(top = 18.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(C.card).padding(vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            T("文案，点一下就复制", 14, color = C.faint, bold = true)
+            Row(Modifier.clip(CircleShape).clickable { round++ }.padding(horizontal = 12.dp, vertical = 9.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) { Glyph(R.drawable.ic_refresh, 17.dp, C.amber); T("换一批", 14, color = C.amber, bold = true) }
+        }
+        for (l in all) Row(
+            Modifier.fillMaxWidth().clickable { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("文案", l.text)); copied = l }.padding(horizontal = 16.dp, vertical = 9.dp),
+            Arrangement.spacedBy(12.dp),
+        ) {
+            T(l.style, 12, Modifier.width(48.dp).padding(top = 2.dp), C.faint)
+            T(l.text, 16, Modifier.weight(1f))
+            if (l === copied) T("已复制", 13, Modifier.padding(top = 2.dp), C.green, bold = true) else Glyph(R.drawable.ic_copy, 18.dp, C.faint, Modifier.padding(top = 2.dp))
+        }
+    }
+}
+
+/** 一张旧照片：原图、建议构图并排，毛病在哪、为什么那样更好。 */
+@Composable
+private fun Old(c: Compare, studio: Studio, onAnother: () -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     var fixed by remember { mutableStateOf<Fixed?>(null) }
     var off by remember { mutableStateOf(emptySet<Fix>()) }
+    var look by remember { mutableStateOf<Look?>(null) }
     var said by remember { mutableStateOf(emptyMap<Fix, String>()) }
     var busy by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf<Boolean?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf<Uri?>(null) }
     /** 看过了，没有要改的。 */
     var fine by remember { mutableStateOf(false) }
-    fun mend(skip: Set<Fix>) {
+    fun mend(skip: Set<Fix>, wear: Look?) {
         busy = true
         off = skip
-        studio.fix(c, skip) {
+        look = wear
+        studio.fix(c, skip, wear) {
             if (it == null) Toast.makeText(context, "这张照片读不了，可能已经删了", Toast.LENGTH_LONG).show() else {
                 said = said + it.did
                 if (said.isEmpty()) fine = true else fixed = it
@@ -86,29 +201,38 @@ fun Review(c: Compare, studio: Studio, onAnother: () -> Unit, onClose: () -> Uni
             busy = false
         }
     }
-    val back = { if (fixed != null) { fixed = null; off = emptySet() } else onClose() }
-    BackHandler(onBack = back)
-    Column(Modifier.fillMaxSize().background(C.page).safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            RoundButton(R.drawable.ic_close, "关闭", onClick = back)
+    val f = fixed
+    Page({ if (f != null) { fixed = null; off = emptySet(); look = null } else onClose() }, {
+        val done = saved
+        when {
+            f == null -> BigButton(when { busy -> "正在改…"; fine -> if (c.faults.isEmpty()) "已经很好，不用改" else "这些只能下次拍好"; else -> "一键改好" }, on = !busy && !fine) { mend(emptySet(), null) }
+            done != null -> BigButton("发出去") { context.send(done) }
+            else -> BigButton(if (busy) "正在改…" else if (saving) "正在存…" else "存到相册", on = !busy && !saving && f.did.isNotEmpty()) {
+                saving = true
+                studio.save(c, f, look) { saving = false; saved = it; Toast.makeText(context, if (it != null) "已存到相册，原图没动" else "没存成，看看手机是不是满了", Toast.LENGTH_LONG).show() }
+            }
         }
-        val f = fixed
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            if (f == null) Judged(c) else Mended(c, f, said, off, busy) { mend(it) }
-        }
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
-            if (f == null) BigButton(when { busy -> "正在改…"; fine -> if (c.faults.isEmpty()) "已经很好，不用改" else "这些只能下次拍好"; else -> "一键改好" }, on = !busy && !fine) { mend(emptySet()) }
-            else BigButton(when { busy -> "正在改…"; saved == null -> "存到相册"; saved == false -> "正在存…"; else -> "已存到相册，原图没动" }, on = !busy && saved == null && f.did.isNotEmpty()) { saved = false; studio.save(f) { saved = true } }
-            BigButton("再看一张旧照", color = C.raised, ink = C.text, onClick = onAnother)
+        BigButton("再看一张旧照", color = C.raised, ink = C.text, onClick = onAnother)
+    }) {
+        if (f == null) Judged(c) else {
+            Mended(c, f, said, off, busy, { mend(it, look) }) { Strip(studio, c.photo, Look.of(f.scene, f.face), look, false, busy || Fix.COLOR in off, null) { mend(off, it) } }
+            Captions { studio.captions(c, f.scene, f.face, it) }
+            Faults(c)
         }
     }
+}
+
+/** 这张是实况的话，视频在文件里的什么地方。 */
+@Composable
+private fun film(uri: Uri): State<LongRange?> {
+    val context = LocalContext.current
+    return produceState(null, uri) { value = withContext(Dispatchers.IO) { try { Photos.film(context, uri) } catch (e: IOException) { null } catch (e: SecurityException) { null } } }
 }
 
 /** 诊断。拍的是实况的话，按住那张照片就会动。 */
 @Composable
 private fun Judged(c: Compare) {
-    val context = LocalContext.current
-    val film by produceState<LongRange?>(null) { value = withContext(Dispatchers.IO) { try { Photos.film(context, c.uri) } catch (e: IOException) { null } catch (e: SecurityException) { null } } }
+    val film by film(c.uri)
     fun of(b: Bitmap) = film?.takeIf { b === c.photo }?.let { c.uri to it }
     T(c.title, 24, Modifier.padding(bottom = 16.dp), bold = true)
     // 竖的照片左右放，横的上下放，都尽量大
@@ -133,9 +257,9 @@ private fun Faults(c: Compare) {
     if (c.faults.isNotEmpty()) Part("可以更好的地方") { for ((what, next) in c.faults) Line(R.drawable.ic_alert, C.amber, what, "下次：$next") }
 }
 
-/** 改好了：按住看原图；改了哪几样，不想要的可以关掉。 */
+/** 改好了：按住看原图；改了哪几样，不想要的可以关掉。[looks] 是挑色调的那一排。 */
 @Composable
-private fun Mended(c: Compare, f: Fixed, said: Map<Fix, String>, off: Set<Fix>, busy: Boolean, onChange: (Set<Fix>) -> Unit) {
+private fun Mended(c: Compare, f: Fixed, said: Map<Fix, String>, off: Set<Fix>, busy: Boolean, onChange: (Set<Fix>) -> Unit, looks: @Composable () -> Unit) {
     var held by remember { mutableStateOf(false) }
     T("改好了", 24, bold = true)
     T("按住照片，看原来的样子", 14, Modifier.padding(top = 2.dp, bottom = 14.dp), C.dim)
@@ -143,6 +267,7 @@ private fun Mended(c: Compare, f: Fixed, said: Map<Fix, String>, off: Set<Fix>, 
         Alone(f.view, if (busy) .5f else 1f, if (held) c.photo else null)
         if (busy) CircularProgressIndicator(color = C.amber)
     }
+    looks()
     Part("改了什么") {
         for ((fix, words) in said) {
             val on = fix !in off
@@ -152,7 +277,6 @@ private fun Mended(c: Compare, f: Fixed, said: Map<Fix, String>, off: Set<Fix>, 
             }
         }
     }
-    Faults(c)
 }
 
 @Composable

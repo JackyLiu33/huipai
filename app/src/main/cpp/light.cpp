@@ -67,7 +67,10 @@ void light(Rgb& c, float gain, float down, float up, float contrast) {
             for (int i = 0; i < W; ++i) {
                 const float in = key(R[i], G[i], L[i]);
                 const float o = level(encode(in * exp2q(ga[size_t(i)] * log2q(in + 2e-3f) + gb[size_t(i)])));
-                const float t = decode(o), q = t / in * gain;
+                float q = decode(o) / in * gain;
+                // 颜色浓的东西，提亮以前先看它还剩多少余地：最亮的那种颜色顶到头了还硬提，就会发白、变淡
+                const float top = std::max({R[i], G[i], L[i], 1e-6f}), want = top * q, sat = 1 - std::min({R[i], G[i], L[i]}) / top;
+                if (want > .7f && q > gain) q *= lerp(1.f, std::max(gain * top, 1 - .3f * exp2q((.7f - want) * 4.8f)) / want, sat);
                 float r_ = R[i] * q, g_ = G[i] * q, b_ = L[i] * q;
                 // 颜色：到了最亮处慢慢回到白；超出屏幕能显示的，往灰里收，色相不变
                 const float l = LUM[0] * r_ + LUM[1] * g_ + LUM[2] * b_, f = (o - .88f) * 8.3f, hot = f <= 0 ? 0.f : f >= 1 ? 1.f : f * f * (3 - 2 * f), s = 1 - .35f * hot;
@@ -79,22 +82,29 @@ void light(Rgb& c, float gain, float down, float up, float contrast) {
     });
 }
 
-std::array<float, 2> relight(uint8_t* rgba, int w, int h, int stride) {
+std::array<float, 2> relight(uint8_t* rgba, int w, int h, int stride, const std::array<float, 4>& subject, bool face) {
     Rgb c{Plane(w, h), Plane(w, h), Plane(w, h)};
     std::array<float, 256> table{};
     for (size_t i = 0; i < 256; ++i) table[i] = decode(float(i) / 255);
-    std::array<std::atomic<int>, 256> count{};
+    std::array<std::atomic<int>, 256> count{}, mine{};
+    const int x0 = int(subject[0] * float(w)), x1 = int(subject[2] * float(w)), y0 = int(subject[1] * float(h)), y1 = int(subject[3] * float(h));
     rows(h, 32, [&](int a, int b) {
-        std::array<int, 256> n{};
-        for (int y = a; y < b; ++y) { const uint8_t* p = rgba + size_t(y) * size_t(stride); for (int x = 0; x < w; ++x, p += 4) { for (size_t k = 0; k < 3; ++k) c[k].at(x, y) = table[p[k]]; ++n[size_t(p[0] * 54 + p[1] * 183 + p[2] * 19) >> 8]; } }
-        for (size_t i = 0; i < 256; ++i) count[i] += n[i];
+        std::array<int, 256> n{}, m{};
+        for (int y = a; y < b; ++y) { const uint8_t* p = rgba + size_t(y) * size_t(stride); for (int x = 0; x < w; ++x, p += 4) {
+            for (size_t k = 0; k < 3; ++k) c[k].at(x, y) = table[p[k]];
+            const size_t l = size_t((54 * p[0] + 183 * p[1] + 19 * p[2]) >> 8);
+            ++n[l]; if (y >= y0 && y < y1 && x >= x0 && x < x1) ++m[l];
+        } }
+        for (size_t i = 0; i < 256; ++i) { count[i] += n[i]; mine[i] += m[i]; }
     });
-    // 亮得发白的、黑得看不清的各占多少：占得越多，改得越多，都不多就不动
-    int hot = 0, dim = 0;
-    for (size_t i = 0; i < 46; ++i) dim += count[i];
+    // 亮处：发白的占多少，占得越多压得越多。暗处：看要拍的那块够不够亮，不看黑的有多少——黑的东西本来就该黑，硬提就发灰
+    int hot = 0;
     for (size_t i = 237; i < 256; ++i) hot += count[i];
-    const float all = float(w) * float(h);
-    const float down = 1.2f * smooth(.004f, .05f, float(hot) / all), up = 1.5f * smooth(.05f, .3f, float(dim) / all);
+    long half = 0;
+    for (auto& i : mine) half += i;
+    size_t mid = 0;
+    for (long s = 0; mid < 255 && (s += mine[mid]) * 2 < half;) ++mid;
+    const float down = 1.2f * smooth(.004f, .05f, float(hot) / (float(w) * float(h))), up = face ? std::clamp(.8f * std::log2(.24f / decode(float(mid) / 255)), 0.f, 1.5f) : 1.2f * smooth(.34f, .14f, float(mid) / 255);
     if (down + up < .1f) return {0, 0};
     light(c, 1, std::max(.05f, down), std::max(.05f, up), .12f);      // 照片出相机时已经加过反差了，少加一点
     rows(h, 32, [&](int a, int b) { for (int y = a; y < b; ++y) { uint8_t* p = rgba + size_t(y) * size_t(stride); for (int x = 0; x < w; ++x, p += 4) for (size_t k = 0; k < 3; ++k) p[k] = uint8_t(c[k].at(x, y) * 255 + .5f); } });

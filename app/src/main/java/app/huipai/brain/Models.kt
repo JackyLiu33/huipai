@@ -7,23 +7,31 @@ import ai.onnxruntime.OrtSession
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class Thing(val box: Box, val score: Float, val label: Int)
 
 /** 人体检测的原始结果：框、把握、17 个关节点（x、y、把握，COCO 顺序）。 */
 class Body(val box: Box, val score: Float, val kp: Array<FloatArray>)
 
+/** 一张脸。[points] 依次是两只眼睛（画面左边的在前）、鼻尖、嘴、两只耳朵。都是画面里的 0..1。 */
+class Face(val box: Box, val score: Float, val points: List<Pair<Float, Float>>)
+
 /**
- * 六个模型，全部在手机上算：
+ * 十个模型，全部在手机上算：
  * - body：RTMO-t，找人和 17 个关节点
  * - things：D-FINE-N，认 80 种东西
  * - focus：U²-Net-P，都不认识时看画面里什么最显眼
  * - crop：GAIC 构图打分（来自 AlignAI Studio），给一批取景框打 1～5 分
  * - outline、erase：RTMDet-Ins 描出一个人的轮廓，MI-GAN 把那里照着周围补上（一键改好时才读，用完就放掉，省内存）
+ * - face、mesh：BlazeFace 找脸，MediaPipe Face Mesh 给出脸上 478 个点
+ * - spots、smooth：阿里达摩院的 ABPN，一个指出痘和痘印在哪，一个给出怎么把肤色匀开
  */
 class Models(private val load: (String) -> ByteArray) {
     private val env = OrtEnvironment.getEnvironment()
@@ -32,6 +40,12 @@ class Models(private val load: (String) -> ByteArray) {
     private val things = env.createSession(load("things.onnx"), options)
     private val focus = env.createSession(load("focus.onnx"), options)
     private val crop = env.createSession(load("crop.onnx"), options)
+    /** 压小了存的权重，读进来时一次解开，后面算得快三成；算完就把内存还回去，不然一直占着一个多 G。 */
+    private val loose = OrtSession.SessionOptions().apply { setIntraOpNumThreads(4); addConfigEntry("session.disable_quant_qdq", "1"); setCPUArenaAllocator(false); setMemoryPatternOptimization(false) }
+    private val face by lazy { env.createSession(load("face.onnx"), options) }
+    private val mesh by lazy { env.createSession(load("mesh.onnx"), options) }
+    private val spots by lazy { env.createSession(load("spots.onnx"), loose) }
+    private val smooth by lazy { env.createSession(load("smooth.onnx"), loose) }
 
     private fun tensor(data: FloatArray, vararg shape: Long) = OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape)
 
@@ -203,6 +217,76 @@ class Models(private val load: (String) -> ByteArray) {
             }
         }
     }
+
+    // ---------- 脸 ----------
+
+    private fun OrtSession.run(x: FloatArray, n: Long) = tensor(x, 1, 3, n, n).use { t -> run(mapOf("t0" to t)) }
+    private fun OrtSession.Result.floats(name: String) = (this[name].get() as OnnxTensor).floatBuffer.let { b -> FloatArray(b.remaining()).also(b::get) }
+
+    /** 找脸，清楚的在前。[near]：人头大概在哪。离得远、脸小的，要凑近了看才找得到。 */
+    fun faces(im: Img, near: List<Box> = emptyList()): List<Face> {
+        val all = (listOf(Box.FULL) + near).flatMap { look(im, it) }.sortedByDescending { it.score }
+        val keep = ArrayList<Face>()
+        for (f in all) if (keep.none { it.box.iou(f.box) > .3f }) keep += f
+        return keep
+    }
+
+    private fun look(im: Img, at: Box): List<Face> {
+        val n = 128
+        val x0 = (at.x1 * im.w).toInt()
+        val y0 = (at.y1 * im.h).toInt()
+        val part = if (at == Box.FULL) im else im.part(x0, y0, max(8, (at.w * im.w).toInt()), max(8, (at.h * im.h).toInt()))
+        val s = max(part.w, part.h)
+        val w = part.w * n / s
+        val h = part.h * n / s
+        val x = FloatArray(3 * n * n) { -1f }
+        part.planes(w, h).forEachIndexed { c, p -> for (i in p.indices) x[(c * n + i / w) * n + i % w] = p[i] / 127.5f - 1 }
+        face.run(x, n.toLong()).use { o ->
+            val r = o.floats("t175")
+            val score = o.floats("t174")
+            // 两层格子：16×16 每格猜 2 次，8×8 每格猜 6 次
+            return score.indices.filter { score[it] > 0 }.map { i ->
+                val (g, cell) = if (i < 512) 16 to i / 2 else 8 to (i - 512) / 6
+                fun u(v: Float) = ((v / n + (cell % g + .5f) / g) * s + x0) / im.w
+                fun v(v: Float) = ((v / n + (cell / g + .5f) / g) * s + y0) / im.h
+                val k = i * 16
+                Face(Box(u(r[k] - r[k + 2] / 2), v(r[k + 1] - r[k + 3] / 2), u(r[k] + r[k + 2] / 2), v(r[k + 1] + r[k + 3] / 2)), 1 / (1 + exp(-score[i])), List(6) { u(r[k + 4 + 2 * it]) to v(r[k + 5 + 2 * it]) })
+            }
+        }
+    }
+
+    /**
+     * 脸上的 478 个点：x、y、深浅，单位都是照片的像素，从这一块的左上角算起。
+     * @param part 脸周围那一块，缩成了 [n]×[n]，原来是 [w]×[h] @param f 脸在这一块里的什么地方
+     */
+    fun mesh(part: FloatArray, n: Int, w: Int, h: Int, f: Face): FloatArray {
+        // 按两只眼睛摆正了再看
+        val (a, b) = f.points
+        val turn = atan2((b.second - a.second) * h, (b.first - a.first) * w)
+        val k = 1.5f * max(f.box.w * w, f.box.h * h) / 256
+        val c = cos(turn) * k
+        val s = sin(turn) * k
+        fun x(i: Float, j: Float) = f.box.cx * w + (i - 128) * c - (j - 128) * s
+        fun y(i: Float, j: Float) = f.box.cy * h + (i - 128) * s + (j - 128) * c
+        val m = 256 * 256
+        val im = FloatArray(3 * m)
+        for (i in 0 until m) {
+            val u = ((x((i % 256).toFloat(), (i / 256).toFloat()) + .5f) * n / w - .5f).coerceIn(0f, n - 1.001f)
+            val v = ((y((i % 256).toFloat(), (i / 256).toFloat()) + .5f) * n / h - .5f).coerceIn(0f, n - 1.001f)
+            val at = v.toInt() * n + u.toInt()
+            val p = u - u.toInt()
+            val q = v - v.toInt()
+            for (z in 0..2) { val o = z * n * n + at; im[z * m + i] = (part[o] * (1 - p) + part[o + 1] * p) * (1 - q) + (part[o + n] * (1 - p) + part[o + n + 1] * p) * q }
+        }
+        val o = mesh.run(im, 256).use { it.floats("t473") }
+        return FloatArray(o.size) { val i = it / 3 * 3; when (it % 3) { 0 -> x(o[i], o[i + 1]); 1 -> y(o[i], o[i + 1]); else -> o[it] * k } }
+    }
+
+    /** 哪里有痘：768×768，每个点 0..1。 */
+    fun spots(part: FloatArray) = spots.run(part, 768).use { it.floats("t76") }
+
+    /** 怎么把肤色匀开：3×512×512，.5 是不动，大了提亮，小了压暗。 */
+    fun smooth(part: FloatArray) = smooth.run(part, 512).use { it.floats("t78") }
 
     private fun Array<FloatArray>.flatten(k: Float) = this[0].size.let { n -> FloatArray(3 * n) { this[it / n][it % n] * k } }
 

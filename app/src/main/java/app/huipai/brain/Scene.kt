@@ -85,13 +85,25 @@ class Scene(
     val keep: Box?,
     /** 人会背着、拿着、骑着的东西。 */
     val held: List<Box>,
+    /** 完完整整在画面里的东西，认不准是什么也算：别从它们中间裁过去。 */
+    val whole: List<Box>,
     /** 人头顶以上还有值得拍进来的东西（高塔、雕像、大象）时，它的顶在哪。没有就是 null。 */
     val above: Float?,
     val horizon: Float?,
     val edges: FloatArray,
+    /** 夜里、暗处：画面大半是黑的。 */
+    val dark: Boolean,
+    /** 主角要是认得的东西，它是什么（COCO 的编号）；不是就是 -1。 */
+    val label: Int = -1,
+    /** 桌上最大的那样吃的、喝的，编号；没有就是 -1。 */
+    val dish: Int = -1,
+    /** 上面是天：发蓝，又干净。 */
+    val sky: Boolean = false,
 ) {
     val hero get() = heroes.first()
     val single get() = heroes.size == 1
+    /** 每个人的头周围那一块：脸小的，凑近了找。 */
+    val heads get() = people.filter { it.head * 3 < .8f }.map { p -> (1.5f * p.head).let { r -> Box(p.faceX - r / aspect, p.eyeY - r, p.faceX + r / aspect, p.eyeY + r).clip() } }
     /** 镜头被挡住、对着白墙：画面里什么都没有。 */
     val blank = edges.count { it > 5 } < 30
 
@@ -101,7 +113,8 @@ class Scene(
         /** @param pick 人点了画面上哪里：就拍那个 */
         fun of(im: Img, models: Models, pick: Pair<Float, Float>? = null): Scene {
             val edges = edges(im)
-            Scene(im.aspect, Kind.SCENERY, "主角", emptyList(), emptyList(), null, false, null, emptyList(), null, null, edges).let { if (it.blank) return it }
+            val dark = im.gray(48, 48).sorted()[48 * 24] < 50
+            Scene(im.aspect, Kind.SCENERY, "主角", emptyList(), emptyList(), null, false, null, emptyList(), emptyList(), null, null, edges, dark).let { if (it.blank) return it }
             val things = models.things(im)
             val people = people(models.bodies(im), things, im.aspect)
             val known = things.filter { Names.interest(it.label) > 0 }
@@ -153,7 +166,10 @@ class Scene(
             val top = heroes.minOfOrNull { it.top }
             val above = if (top != null && top > .15f) (glance ?: Glance(models.focus(im))).above(top, heroes.map { it.box }, edges) else null
             val held = things.filter { it.score > .5f && Names.isHeld(it.label) }.map { it.box }
-            return Scene(im.aspect, kind, name, heroes, people, box, sure, keep ?: box, held, above, horizon(im), edges)
+            val whole = things.filter { it.score > .35f && it.box.area > .004f && it.box.x1 > .01f && it.box.y1 > .01f && it.box.x2 < .99f && it.box.y2 < .99f }.map { it.box }
+            return Scene(im.aspect, kind, name, heroes, people, box, sure, keep ?: box, held, whole, above, horizon(im), edges, dark,
+                found.firstOrNull()?.label ?: -1, things.filter { it.label != 39 && Names.isDish(it.label) && it.score > .6f && it.box.area > .03f }.maxByOrNull { it.box.area }?.label ?: -1,
+                im.planes(16, 16).map { it.take(64).average() }.let { (r, _, b) -> b > 95 && b > 1.05 * r } && edges.take(GRID * GRID / 4).average() < 9)
         }
 
         /** 摆好了要拍的人：够大，或者虽然远但正对着镜头。路过的、远处的不算。 */

@@ -21,6 +21,17 @@ struct Pixels {
 
 std::vector<float> floats(JNIEnv* e, jfloatArray a) { std::vector<float> v(size_t(e->GetArrayLength(a))); e->GetFloatArrayRegion(a, 0, jsize(v.size()), v.data()); return v; }
 
+jfloatArray array(JNIEnv* e, const float* v, jsize n) { jfloatArray a = e->NewFloatArray(n); if (n > 0) e->SetFloatArrayRegion(a, 0, n, v); return a; }
+
+/// 三个三个地读
+std::vector<Vec3> points(const std::vector<float>& v) { std::vector<Vec3> o; for (size_t i = 0; i + 2 < v.size(); i += 3) o.push_back({v[i], v[i + 1], v[i + 2]}); return o; }
+
+Face person(JNIEnv* e, jintArray box, jfloatArray mesh) {
+    std::array<jint, 4> b{};
+    e->GetIntArrayRegion(box, 0, 4, b.data());
+    return {b[0], b[1], b[2], b[3], points(floats(e, mesh))};
+}
+
 }  // namespace
 
 extern "C" {
@@ -62,12 +73,41 @@ JNIEXPORT jstring JNICALL Java_app_huipai_Dark_develop(JNIEnv* e, jobject, jlong
 
 JNIEXPORT void JNICALL Java_app_huipai_Dark_close(JNIEnv*, jobject, jlong at) { delete reinterpret_cast<Burst*>(at); }
 
-JNIEXPORT jfloatArray JNICALL Java_app_huipai_Dark_relight(JNIEnv* e, jobject, jobject bitmap) {
+JNIEXPORT jfloatArray JNICALL Java_app_huipai_Dark_relight(JNIEnv* e, jobject, jobject bitmap, jfloatArray subject, jboolean face) {
     Pixels p(e, bitmap);
-    const auto r = relight(p.p, int(p.i.width), int(p.i.height), int(p.i.stride));
-    jfloatArray a = e->NewFloatArray(2);
-    e->SetFloatArrayRegion(a, 0, 2, r.data());
-    return a;
+    const std::vector<float> s = floats(e, subject);
+    const auto r = relight(p.p, int(p.i.width), int(p.i.height), int(p.i.stride), {s[0], s[1], s[2], s[3]}, face);
+    return array(e, r.data(), 2);
+}
+
+JNIEXPORT jfloatArray JNICALL Java_app_huipai_Dark_small(JNIEnv* e, jobject, jobject bitmap, jintArray box, jint n) {
+    Pixels p(e, bitmap);
+    std::array<jint, 4> b{};
+    e->GetIntArrayRegion(box, 0, 4, b.data());
+    const std::vector<float> o = small(p.p, int(p.i.stride), b[0], b[1], b[2], b[3], n);
+    return array(e, o.data(), jsize(o.size()));
+}
+
+/// @param box 脸那一块：左、上、宽、高（像素）
+JNIEXPORT jfloatArray JNICALL Java_app_huipai_Dark_heal(JNIEnv* e, jobject, jobject bitmap, jintArray box, jfloatArray mesh, jfloatArray spots) {
+    Pixels p(e, bitmap);
+    const std::vector<Vec3> m = heal(p.p, int(p.i.stride), person(e, box, mesh), floats(e, spots).data());
+    return array(e, m.empty() ? nullptr : m[0].data(), jsize(m.size() * 3));
+}
+
+JNIEXPORT void JNICALL Java_app_huipai_Dark_soften(JNIEnv* e, jobject, jobject bitmap, jintArray box, jfloatArray mesh, jfloatArray layer, jfloatArray moles, jfloat focal) {
+    Pixels p(e, bitmap);
+    soften(p.p, int(p.i.width), int(p.i.height), int(p.i.stride), person(e, box, mesh), floats(e, layer).data(), points(floats(e, moles)), focal);
+}
+
+JNIEXPORT void JNICALL Java_app_huipai_Dark_grade(JNIEnv* e, jobject, jobject bitmap, jfloatArray lut, jfloat grain, jfloat corner) {
+    Pixels p(e, bitmap);
+    grade(p.p, int(p.i.width), int(p.i.height), int(p.i.stride), floats(e, lut).data(), grain, corner);
+}
+
+JNIEXPORT void JNICALL Java_app_huipai_Dark_mirror(JNIEnv* e, jobject, jobject bitmap) {
+    Pixels p(e, bitmap);
+    mirror(p.p, int(p.i.width), int(p.i.height), int(p.i.stride));
 }
 
 }  // extern "C"

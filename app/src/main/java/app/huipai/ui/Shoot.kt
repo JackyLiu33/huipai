@@ -17,14 +17,17 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -36,6 +39,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,9 +58,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.contentDescription
@@ -67,15 +76,17 @@ import app.huipai.Compare
 import app.huipai.Help
 import app.huipai.R
 import app.huipai.Studio
+import app.huipai.brain.Look
 import app.huipai.brain.Step
 import app.huipai.track.Phase
 import app.huipai.track.Relay
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 拍照的主界面。 */
+/** 拍照的主界面。[onOld] 是去挑一张旧照片。 */
 @Composable
-fun Shoot(studio: Studio, onDiagnose: () -> Unit, onReview: (Compare) -> Unit, onMore: () -> Unit) {
+fun Shoot(studio: Studio, onOld: () -> Unit, onReview: (Compare) -> Unit, onMore: () -> Unit) {
     val help = studio.help
     var who by remember { mutableStateOf(Who()) }
     // 横着拿时，图标和字跟着转正
@@ -85,13 +96,13 @@ fun Shoot(studio: Studio, onDiagnose: () -> Unit, onReview: (Compare) -> Unit, o
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (help == Help.OFF) {
-                RoundButton(if (studio.flash) R.drawable.ic_flash_on else R.drawable.ic_flash_off, "闪光灯", if (studio.flash) C.amber else C.text, angle, studio::toggleFlash)
+                if (studio.cam.flashes) RoundButton(if (studio.flash) R.drawable.ic_flash_on else R.drawable.ic_flash_off, "闪光灯", if (studio.flash) C.amber else C.text, angle, studio::toggleFlash)
                 Spacer(Modifier.weight(1f))
                 Chip("实况", studio.live, onClick = studio::toggleLive)
                 Spacer(Modifier.width(8.dp))
                 Chip("教练", studio.coaching, onClick = studio::toggleCoach)
                 Spacer(Modifier.width(8.dp))
-                Chip("请人帮拍", false, R.drawable.ic_help) { who = Who(turned = studio.turned); studio.helpStart() }
+                if (!studio.selfie) Chip("请人帮拍", false, R.drawable.ic_help) { who = Who(turned = studio.turned); studio.helpStart() }
                 RoundButton(R.drawable.ic_more, "更多", angle = angle, onClick = onMore)
             } else {
                 RoundButton(R.drawable.ic_close, "结束帮拍", angle = angle, onClick = studio::helpEnd)
@@ -100,24 +111,26 @@ fun Shoot(studio: Studio, onDiagnose: () -> Unit, onReview: (Compare) -> Unit, o
         }
 
         Box(Modifier.fillMaxWidth().aspectRatio(3 / 4f)) {
-            AndroidView({ studio.cam.view }, Modifier.fillMaxSize())
+            key(studio.cam) { AndroidView({ studio.cam.view }, Modifier.fillMaxSize()) }
             Box(
                 Modifier.fillMaxSize()
-                    .pointerInput(help) { if (help == Help.OFF) detectTransformGestures { _, _, z, _ -> if (z != 1f) studio.pinch(z) } }
-                    .pointerInput(help) { if (help != Help.SET) detectTapGestures { studio.focus(it.x / size.width, it.y / size.height, it) } },
+                    .pointerInput(help) { if (help != Help.SET) detectTapGestures { studio.focus(it.x / size.width, it.y / size.height, it) } }
+                    .pointerInput(help) { if (help == Help.OFF) touches(studio) },
             )
             when {
                 help != Help.OFF -> HelpOverlay(studio, who) { who = it }
-                studio.coaching -> Overlay({ studio.cue }, { studio.lean }, { studio.turned }, Modifier.fillMaxSize())
+                studio.coaching && !studio.selfie -> Overlay({ studio.cue }, { studio.lean }, { studio.turned }, Modifier.fillMaxSize())
                 else -> Plain(Modifier.fillMaxSize())
             }
             FocusMark(studio)
             if (help == Help.OFF && studio.coaching && studio.turned % 180 != 0) Upright(angle) { Hint(studio, Modifier.align(Alignment.TopCenter).padding(14.dp), true) }
-            Lenses(studio, angle, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp))
+            if (studio.lenses.size > 1) Lenses(studio, angle, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp))
+            LookName(studio)
             Blink(studio.clicks)
             if (help == Help.OFF) JustShot(studio, onReview)
         }
 
+        if (help == Help.OFF) Looks(studio)
         Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp), Alignment.Center) {
             when {
                 help != Help.OFF -> HelpWords(studio)
@@ -130,16 +143,59 @@ fun Shoot(studio: Studio, onDiagnose: () -> Unit, onReview: (Compare) -> Unit, o
         else Row(Modifier.fillMaxWidth().padding(start = 26.dp, end = 26.dp, bottom = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             val last = studio.last
             val busy = studio.developing > 0
-            if (last == null && !busy) Spacer(Modifier.width(72.dp))
-            else Side(if (busy) "合成中" else "刚拍的", angle, { if (last != null) onReview(last) }) {
+            if (last == null && !busy) { if (help == Help.OFF) Side("修旧照", angle, onOld) { Glyph(R.drawable.ic_diagnose, 26.dp) } else Spacer(Modifier.width(72.dp)) }
+            else Side(if (busy) "成片中" else "刚拍的", angle, { if (last != null) onReview(last) }) {
                 if (last != null) Image(remember(last) { last.photo.asImageBitmap() }, null, Modifier.fillMaxSize().alpha(if (busy) .4f else 1f), contentScale = ContentScale.Crop)
                 if (busy) CircularProgressIndicator(Modifier.size(26.dp), C.amber, 3.dp)
             }
             val ready by remember { derivedStateOf { if (studio.help == Help.GO) { studio.beat; studio.relay?.stage == Relay.Stage.READY } else studio.coaching && studio.cue.phase == Phase.READY } }
             Shutter(ready, studio.shooting || studio.full, studio::shoot)
-            if (help == Help.OFF) Side("旧照诊断", angle, onDiagnose) { Glyph(R.drawable.ic_diagnose, 26.dp) } else Spacer(Modifier.width(72.dp))
+            if (help == Help.OFF) Side(if (studio.selfie) "后置" else "自拍", angle, studio::flip) { Glyph(R.drawable.ic_flip, 28.dp) } else Spacer(Modifier.width(72.dp))
         }
     }
+}
+
+/** 两个手指捏：变焦。一个手指左右滑：换色调。动了就不算点。 */
+private suspend fun PointerInputScope.touches(studio: Studio) = awaitEachGesture {
+    awaitFirstDown(false)
+    var moved = Offset.Zero
+    var fingers = 1
+    do {
+        val e = awaitPointerEvent()
+        fingers = maxOf(fingers, e.changes.size)
+        if (fingers > 1) e.calculateZoom().let { if (it != 1f) studio.pinch(it) } else moved += e.changes[0].positionChange()
+        if (fingers > 1 || moved.getDistance() > viewConfiguration.touchSlop) e.changes.forEach { it.consume() }
+    } while (e.changes.any { it.pressed })
+    if (fingers == 1 && abs(moved.x) > 44.dp.toPx() && abs(moved.x) > 2 * abs(moved.y)) studio.wear(if (moved.x < 0) 1 else -1)
+}
+
+/** 色调。点一个就换上，画面当场就变。 */
+@Composable
+private fun Looks(studio: Studio) {
+    val all = listOf(null) + Look.entries
+    val at = all.indexOf(studio.chosen)
+    val row = rememberLazyListState()
+    LaunchedEffect(at) { row.animateScrollToItem(maxOf(0, at - 2)) }
+    LazyRow(Modifier.fillMaxWidth().padding(top = 8.dp), row, PaddingValues(horizontal = 12.dp)) {
+        items(all.size) { i ->
+            val l = all[i]
+            val on = i == at
+            T(if (l != null) l.title else if (on) "自动 · ${studio.worn.title}" else "自动", 14, Modifier.clip(CircleShape).background(if (on) C.raised else Color.Transparent).clickable { studio.wear(l) }.padding(horizontal = 14.dp, vertical = 6.dp), if (on) C.amber else C.dim, bold = on)
+        }
+    }
+}
+
+/** 滑动换色调时，画面上闪一下名字。 */
+@Composable
+private fun BoxScope.LookName(studio: Studio) {
+    val first = remember { studio.chosen }
+    var changed by remember { mutableStateOf(false) }
+    val a = remember { Animatable(0f) }
+    LaunchedEffect(studio.chosen) {
+        if (studio.chosen != first) changed = true
+        if (changed) { a.snapTo(1f); delay(600); a.animateTo(0f, tween(350)) }
+    }
+    if (a.value > 0) T(studio.chosen?.title ?: "自动", 26, Modifier.align(Alignment.TopCenter).padding(top = 84.dp).alpha(a.value).clip(RoundedCornerShape(20.dp)).background(Color(0x73000000)).padding(horizontal = 22.dp, vertical = 8.dp), bold = true)
 }
 
 @Composable
@@ -165,10 +221,10 @@ private fun Hint(studio: Studio, modifier: Modifier, floating: Boolean) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (phase == Phase.STEP) Glyph(if (step == Step.BACK) R.drawable.ic_back else R.drawable.ic_closer, 24.dp, color, Modifier.padding(end = 4.dp))
-            Crossfade(title, animationSpec = tween(140), label = "title") { T(it, if (floating) 19 else 22, color = color, bold = true) }
+            if (step != null) Glyph(if (step == Step.BACK) R.drawable.ic_back else R.drawable.ic_closer, 24.dp, color, Modifier.padding(end = 4.dp))
+            Crossfade(title, animationSpec = tween(140), label = "title") { T(it, if (floating) 19 else 21, color = color, bold = true) }
         }
-        Crossfade(why, animationSpec = tween(140), label = "why") { T(it, if (floating) 14 else 16, Modifier.padding(top = 3.dp), C.dim) }
+        Crossfade(why, animationSpec = tween(140), label = "why") { T(it, if (floating) 14 else 15, Modifier.padding(top = 2.dp), C.dim) }
     }
 }
 
@@ -246,7 +302,7 @@ private fun BoxScope.FocusMark(studio: Studio) {
     if (a.value > 0) Box(Modifier.align(Alignment.TopStart).offset { IntOffset(at.x.roundToInt() - 32.dp.roundToPx(), at.y.roundToInt() - 32.dp.roundToPx()) }.size(64.dp).alpha(a.value).border(1.5.dp, C.amber, RoundedCornerShape(14.dp)))
 }
 
-/** 刚拍完：前后对比的小卡片，几秒后自己收起来。 */
+/** 成片做好了：前后对比的小卡片，几秒后自己收起来。 */
 @Composable
 private fun BoxScope.JustShot(studio: Studio, onReview: (Compare) -> Unit) {
     var show by remember { mutableStateOf(false) }
@@ -258,10 +314,10 @@ private fun BoxScope.JustShot(studio: Studio, onReview: (Compare) -> Unit) {
             Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
         ) {
             Small(c.before, c.beforeName)
-            c.after?.let { Small(it, c.afterName) }
+            Small(c.photo, "成片")
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                T(c.title, 15, bold = true, lines = 3)
-                T(if (c.after != null) "点开看对比" else "点开看看", 13, Modifier.padding(top = 4.dp), C.amber)
+                T(c.title, 15, bold = true, lines = 2)
+                T("已存到相册。点开配文案、换色调", 13, Modifier.padding(top = 4.dp), C.amber)
             }
         }
     }

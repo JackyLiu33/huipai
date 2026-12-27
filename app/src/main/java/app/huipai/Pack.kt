@@ -26,11 +26,12 @@ object Pack {
         out.write(video)
     }
 
-    /** 照片后面跟着多长的视频，没有就是 0。[head] 是文件开头的十几万个字节。 */
-    fun video(head: ByteArray, size: Int): Long {
-        val x = segments(head, size).find { head.has(XMP, it.first + 4) } ?: return 0
+    /** 照片后面跟着的视频有多长、照片是其中第几微秒；没有就是 null。[head] 是文件开头的十几万个字节。 */
+    fun video(head: ByteArray, size: Int): Pair<Long, Long>? {
+        val x = segments(head, size).find { head.has(XMP, it.first + 4) } ?: return null
         val s = String(head, x.first, x.last + 1 - x.first)
-        return (Regex("MicroVideoOffset=\"(\\d+)\"").find(s) ?: Regex("Semantic=\"MotionPhoto\"[^>]*Length=\"(\\d+)\"").find(s))?.groupValues?.get(1)?.toLong() ?: 0
+        fun find(what: String) = Regex("$what=\"(\\d+)\"").find(s)?.groupValues?.get(1)?.toLong()
+        return (find("MicroVideoOffset") ?: find("Semantic=\"MotionPhoto\"[^>]*Length"))?.takeIf { it > 0 }?.let { it to (find("PresentationTimestampUs") ?: 0) }
     }
 
     /** 开头各段说明的位置（从 FF 到段尾），到图像数据为止。 */

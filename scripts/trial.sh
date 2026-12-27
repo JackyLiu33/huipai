@@ -51,6 +51,10 @@ done
 echo "== 4. 请人帮拍"
 python3 scripts/pilot.py help || echo "!! 请人帮拍这一段有问题"
 
+echo "== 5. 自拍"
+python3 scripts/pilot.py selfie || echo "!! 自拍这一段有问题"
+memory
+
 echo "== 拍照方式和每张是怎么合成的"
 adb logcat -d -v raw -s Huipai:I | grep -E "^(camera|photo) " | sort | uniq -c
 adb logcat -d -v raw -s Huipai:I | grep -E "^(镜头|有效) " | tail -2
@@ -58,7 +62,7 @@ adb logcat -d -v raw -s Huipai:I | grep -E "^(镜头|有效) " | tail -2
 adb root > /dev/null; adb wait-for-device; rm -rf /tmp/burst; adb pull /data/data/$PKG/cache/burst /tmp/burst > /dev/null && tar -C /tmp -cJf $SHOTS/burst.tar.xz burst; ls -l $SHOTS/burst.tar.xz
 
 echo "== 拍出来的照片"
-for p in $(adb shell "ls /sdcard/DCIM/会拍/" | tr -d '\r' | tail -6); do adb pull "/sdcard/DCIM/会拍/$p" /tmp/p.jpg > /dev/null 2>&1; python3 -c "
+for p in $(adb shell "ls /sdcard/DCIM/会拍/" | tr -d '\r' | tail -9); do adb pull "/sdcard/DCIM/会拍/$p" /tmp/p.jpg > /dev/null 2>&1; python3 -c "
 from PIL import Image; i=Image.open('/tmp/p.jpg'); e=i.getexif(); print('$p', i.size, '方向', e.get(274), '拍摄参数', dict(e.get_ifd(0x8769)).get(33434), dict(e.get_ifd(0x8769)).get(34855)); i.convert('RGB').resize((i.width*900//max(i.size), i.height*900//max(i.size))).save('$SHOTS/photo-${p%.jpg}.jpg', quality=88)"; done
 
 echo "== 实况"
@@ -68,7 +72,7 @@ import re, sys
 for f in sys.argv[1:]: b = open(f, 'rb').read(); n = int(re.search(rb'MicroVideoOffset="(\d+)"', b)[1]); print('整个', len(b), '视频', n, '视频开头', b[-n + 4:-n + 8], '照片结尾', b[-n - 2:-n], '0x8897', b'\x88\x97\x00\x01\x00\x00\x00\x01\x01' in b[:70000])
 PY
 
-if grep -q "麦克风不该开着" /tmp/trial.log; then exit 1; fi
+if grep -q -e "麦克风不该开着" -e "取景是黑的" /tmp/trial.log; then exit 1; fi
 echo "== 有没有崩溃"
 if adb logcat -d | grep -A 3 "FATAL EXCEPTION" | grep -q "Process: $PKG"; then echo "崩溃了"; exit 1; fi
 adb shell pidof $PKG > /dev/null || { echo "App 不在了"; exit 1; }

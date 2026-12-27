@@ -42,6 +42,12 @@ class Img(val w: Int, val h: Int, val px: IntArray) {
         return c(16) shl 16 or (c(8) shl 8) or c(0)
     }
 
+    fun part(x: Int, y: Int, w: Int, h: Int): Img {
+        val r = min(this.w, x + w) - x
+        val d = min(this.h, y + h) - y
+        return Img(r, d, IntArray(r * d) { px[(y + it / r) * this.w + x + it % r] })
+    }
+
     /** 缩到 tw×th，返回 R、G、B 三个平面（0..255）。缩小时按面积平均，放大时双线性。 */
     fun planes(tw: Int, th: Int): Array<FloatArray> {
         val out = Array(3) { FloatArray(tw * th) }

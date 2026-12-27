@@ -33,9 +33,14 @@
 8. 实况：一直录、只留最近几秒的做法来自 Grafika（https://github.com/google/grafika），Apache License 2.0；照片后面接视频的格式参考了
    MotionSaver（https://github.com/Horizen5/MotionSaver，Copyright (c) 2026 MotionSaver contributors）和
    AppleLivePhotoConvert（https://github.com/soratanmer/AppleLivePhotoConvert，Copyright (c) 2024 ZhiQiu-Kinsey），都是 MIT License，许可证全文同第 1 条
-9. ONNX Runtime（Microsoft），MIT License
-10. AndroidX、Jetpack Compose（The Android Open Source Project），Apache License 2.0
-11. Material Symbols 图标（Google），Apache License 2.0
-12. scripts/photos 里的测试照片来自 scikit-image，公有领域或 CC0，不在安装包里
+9. 修皮肤的两个模型 spots.onnx、smooth.onnx：ABPN（阿里巴巴达摩院，ModelScope 上的 cv_unet_skin_retouching_torch），Apache License 2.0，转换了格式、压小了精度
+10. 找脸和脸上的点 face.onnx、mesh.onnx：MediaPipe 的 BlazeFace、Face Landmarker（Google），Apache License 2.0，转换了格式
+11. 八种色调 looks.bin：在 RawTherapee Film Simulation Collection（Pat David、Pavlov Dmitry、Michael Ezra）的胶片色表上改的，
+    CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/），looks.bin 也按 CC BY-SA 4.0 提供。里面的胶片名是各家的商标，和这个 App 没有关系
+12. 取景时匀皮肤的做法参考了 GPUPixel（https://github.com/pixpark/gpupixel），Apache License 2.0
+13. ONNX Runtime（Microsoft），MIT License
+14. AndroidX、Jetpack Compose（The Android Open Source Project），Apache License 2.0
+15. Material Symbols 图标（Google），Apache License 2.0
+16. scripts/photos 里的测试照片来自 scikit-image，公有领域或 CC0，不在安装包里
 
 Apache License 2.0 全文：https://www.apache.org/licenses/LICENSE-2.0

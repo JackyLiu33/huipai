@@ -45,19 +45,21 @@ class Composer(private val models: Models) {
     /**
      * @param live 正在取景（可以建议把手机移到画面外）；旧照片传 false
      * @param pick 人点了画面上哪里：就拍那个
+     * @param least 最多裁到原来的几成宽
      */
-    fun advise(im: Img, live: Boolean, pick: Pair<Float, Float>? = null): Advice {
+    fun advise(im: Img, live: Boolean, pick: Pair<Float, Float>? = null, least: Float = 0f): Advice {
         val s = Scene.of(im, models, pick)
         if (s.blank) return Advice(s, Box.FULL, false, null, emptySet(), emptySet(), 0f)
-        val inside = frames(s)
+        val inside = frames(s).filter { it.w >= least }
         val model = models.score(im, inside)
+        val whole = if (live) emptyList() else s.whole
         val (now, faults) = rules(s, Box.FULL)
         val stay = model[0] + now
 
         var best = Box.FULL
         var score = stay
         fun offer(f: Box, v: Float) { if (v > score) { best = f; score = v } }
-        inside.forEachIndexed { i, f -> if (i > 0) offer(f, model[i] + rules(s, f).first - .42f * log2(1 / f.w) - .25f * shift(f)) }
+        inside.forEachIndexed { i, f -> if (i > 0) offer(f, model[i] + rules(s, f).first - .5f * whole.count { f.inter(it) in .1f * it.area.. .96f * it.area } - .42f * log2(1 / f.w) - .25f * shift(f)) }
         if (live) for (f in beyond(s)) offer(f, model[0] + rules(s, f).first - .18f - .5f * (1 - f.inter(Box.FULL)) - .25f * shift(f))
 
         val left = rules(s, best).second
@@ -67,7 +69,8 @@ class Composer(private val models: Models) {
             s.name != "主角" && Fault.SMALL in faults && (Fault.SMALL in left || best.w < .45f) -> Step.CLOSER
             else -> null
         }
-        val move = score - stay > WORTH
+        // 旧照片裁一刀就少一块：要好很多才裁；连主角都认不出来的，更要慎重
+        val move = score - stay > if (live) WORTH else if (s.heroes.isEmpty() && s.name == "主角") .55f else .42f
         val good = !move && step == null && faults.none { it in SERIOUS }
         return Advice(s, if (move) best else Box.FULL, good, step, faults, if (move) left else faults, score - stay)
     }

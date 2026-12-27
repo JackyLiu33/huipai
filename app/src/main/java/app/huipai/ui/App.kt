@@ -31,7 +31,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.huipai.BuildConfig
 import app.huipai.Compare
+import app.huipai.Photos
 import app.huipai.R
 import app.huipai.Studio
 
@@ -91,7 +95,7 @@ fun App(studio: Studio, shared: Uri?, taken: () -> Unit) {
                 T("正在看这张照片", 15, Modifier.padding(top = 16.dp), C.dim)
             }
         }
-        More(more, studio) { more = false }
+        More(more, studio, choose) { more = false }
     }
 }
 
@@ -105,11 +109,11 @@ private fun Welcome(studio: Studio) {
         Spacer(Modifier.weight(1f))
         Demo(Modifier.fillMaxWidth().height(190.dp))
         T("会拍", 34, Modifier.padding(top = 20.dp), bold = true)
-        T("跟着圆点走，就能拍好看", 17, Modifier.padding(top = 4.dp, bottom = 26.dp), C.dim)
+        T("按一下，直接能发", 17, Modifier.padding(top = 4.dp, bottom = 26.dp), C.dim)
         Line(R.drawable.ic_check, C.green, "圆点亮了，移动手机，用圆环套住它")
-        Line(R.drawable.ic_tap, C.text, "想拍哪个，就点一下哪个")
-        Line(R.drawable.ic_bulb, C.amber, "每次都用一句话告诉你为什么")
-        Line(R.drawable.ic_lock, C.dim, "照片只留在手机里", "这个 App 没有联网权限，什么都传不出去")
+        Line(R.drawable.ic_bulb, C.amber, "拍完自动修好", "转正、调色、把皮肤修干净，原图也留着")
+        Line(R.drawable.ic_tap, C.text, "左右滑换色调，点哪里拍哪里")
+        Line(R.drawable.ic_lock, C.dim, "照片只留在手机里", "没有联网权限，修图也在手机里做")
         Spacer(Modifier.weight(1f))
         if (refused) T("没有相机权限就拍不了。点下面的按钮，再点 Permissions → Camera → Allow only while using the app", 14, Modifier.padding(bottom = 14.dp), C.red)
         BigButton(if (refused) "去打开相机权限" else "开始", Modifier.padding(bottom = 20.dp)) {
@@ -140,27 +144,30 @@ private fun Demo(modifier: Modifier) {
     }
 }
 
-/** 更新、隐私、致谢。 */
+/** 修旧照、更新、隐私、致谢。 */
 @Composable
-private fun More(open: Boolean, studio: Studio, close: () -> Unit) {
+private fun More(open: Boolean, studio: Studio, onOld: () -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     BackHandler(open, close)
     AnimatedVisibility(open, enter = fadeIn(), exit = fadeOut()) {
         Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(remember { MutableInteractionSource() }, null, onClick = close))
     }
     Box(Modifier.fillMaxSize(), Alignment.BottomCenter) {
-        AnimatedVisibility(open, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+        AnimatedVisibility(open, Modifier.statusBarsPadding().padding(top = 40.dp), enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)).background(C.card)
-                    .clickable(remember { MutableInteractionSource() }, null) {}.navigationBarsPadding().padding(24.dp),
+                    .clickable(remember { MutableInteractionSource() }, null) {}.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(24.dp),
                 Arrangement.spacedBy(2.dp),
             ) {
                 T("会拍 ${BuildConfig.VERSION_NAME}", 20, bold = true)
-                Line(R.drawable.ic_lock, C.green, "照片只留在这台手机上", "没有联网权限，照片里也不写拍摄位置" + if (studio.live && studio.hears) "。取景时会用麦克风录实况的声音，没按快门的马上就丢掉" else "")
+                Line(R.drawable.ic_diagnose, C.amber, "修一张旧照片", "挑一张，一键改好，再配文案") { close(); onOld() }
+                Line(R.drawable.ic_lock, C.green, "照片只留在这台手机上", "没有联网权限，修脸也在手机里做，照片里不写拍摄位置" + if (studio.live && studio.hears) "。取景时会用麦克风录实况的声音，没按快门的马上就丢掉" else "")
+                val kept = remember(open) { Photos.kept(context) }
+                if (kept > 0) Line(R.drawable.ic_bulb, C.text, "原图留 ${Photos.DAYS} 天", "现在占了 $kept MB，到期自动清掉，相册里的成片不受影响")
                 if (studio.live && !studio.hears) Line(R.drawable.ic_alert, C.amber, "实况现在没有声音", "点这里打开：Permissions → Microphone → Allow only while using the app") { context.settings() }
                 val told = "会拍 ${BuildConfig.VERSION_NAME}，${if (studio.allowed) studio.cam.way else "相机没打开"}，${studio.report}\n${studio.details}"
-                Line(R.drawable.ic_copy, C.text, "照片不对劲？点这里复制拍摄信息", studio.report) { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("拍摄信息", told)); Toast.makeText(context, "复制好了，发给帮你做这个 App 的人", Toast.LENGTH_LONG).show() }
-                Line(R.drawable.ic_heart, C.amber, "用到的开源成果", "连拍合成 Luma、构图打分 AlignAI Studio、抹掉路人 MI-GAN（MIT）；认人 RTMO 和 RTMDet、认东西 D-FINE、找主角 U²-Net（Apache 2.0）；实况 Grafika（Apache 2.0）、MotionSaver（MIT）；图标 Material Symbols")
+                Line(R.drawable.ic_copy, C.text, "照片不对劲？点这里复制拍摄信息", studio.report.let { if (it.length > 40) it.take(40) + "…" else it }) { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("拍摄信息", told)); Toast.makeText(context, "复制好了，发给帮你做这个 App 的人", Toast.LENGTH_LONG).show() }
+                Line(R.drawable.ic_heart, C.amber, "用到的开源成果", "修皮肤 ABPN（阿里达摩院）、找脸 MediaPipe、认人 RTMO 和 RTMDet、认东西 D-FINE、找主角 U²-Net、取景磨皮 GPUPixel、实况 Grafika（都是 Apache 2.0）；胶片色彩 RawTherapee Film Simulation Collection（CC BY-SA 4.0）；连拍合成 Luma、构图打分 AlignAI Studio、抹掉路人 MI-GAN、实况 MotionSaver（MIT）；图标 Material Symbols")
                 BigButton("下载最新版", Modifier.padding(top = 12.dp)) {
                     close()
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DOWNLOAD)))

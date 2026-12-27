@@ -25,8 +25,20 @@ object Dark {
     external fun develop(at: Long, facts: FloatArray, sc: Int, sr: Int, shade: FloatArray, pw: Int, ph: Int, preview: FloatArray, down: Float, turn: Int, k: Int, out: Bitmap): String?
     external fun close(at: Long)
 
-    /** 压亮处、提暗处，直接改在 [photo] 上。返回亮处压了几档、暗处提了几档；本来就好的不动，都是 0。 */
-    external fun relight(photo: Bitmap): FloatArray
+    // 下面几样都直接改在照片上；box 是照片上的一块：左、上、宽、高
+
+    /** 压亮处、提暗处。[subject] 是要拍的那块（左、上、右、下，0..1），[face]：它是不是脸。返回亮处压了几档、暗处提了几档；本来就好的不动，都是 0。 */
+    external fun relight(photo: Bitmap, subject: FloatArray, face: Boolean): FloatArray
+    /** 去痘。[mesh] 是脸上 478 个点，[spots] 是哪里有痘。返回留着没动的痣。 */
+    external fun heal(photo: Bitmap, box: IntArray, mesh: FloatArray, spots: FloatArray): FloatArray
+    /** 匀肤色、补一点光、还原鼻子大小。[layer] 是磨皮层，[focal] 是焦距有多少像素，不知道就是 0。 */
+    external fun soften(photo: Bitmap, box: IntArray, mesh: FloatArray, layer: FloatArray, moles: FloatArray, focal: Float)
+    /** 照色表 [lut] 换颜色，撒颗粒，压四角。 */
+    external fun grade(photo: Bitmap, lut: FloatArray, grain: Float, corner: Float)
+    /** 左右翻。 */
+    external fun mirror(photo: Bitmap)
+    /** 照片上的一块缩成 n×n：红、绿、蓝三份，0..1。这个不改照片。 */
+    external fun small(photo: Bitmap, box: IntArray, n: Int): FloatArray
 }
 
 /** 进了多少光：快门 × 感光度。 */
