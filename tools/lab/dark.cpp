@@ -1,4 +1,4 @@
-// 在电脑上洗一组连拍：dark 组/meta.txt 出.ppm 预览.ppm|- [zoom=1] [n=8] [down=2] [turn=0]。组由 burst.py 造，内测时模拟手机拍的也会存一组（shots/burst.tar.xz）。
+// 在电脑上洗一组连拍：dark 组/meta.txt 出.ppm 预览.ppm|- [zoom=1] [n=8] [down=2] [turn=0] [k=自动，2～4 半倍]。组由 burst.py 造，内测时模拟手机拍的也会存一组（shots/burst.tar.xz）。
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -7,7 +7,7 @@
 using namespace dark;
 
 int main(int argc, char** argv) {
-    std::map<std::string, float> o{{"zoom", 1}, {"n", 99}, {"down", 2}, {"turn", 0}};
+    std::map<std::string, float> o{{"zoom", 1}, {"n", 99}, {"down", 2}, {"turn", 0}, {"k", 0}};
     for (int i = 4; i < argc; ++i) { const std::string k = argv[i]; o[k.substr(0, k.find('='))] = std::stof(k.substr(k.find('=') + 1)); }
 
     std::ifstream in(argv[1]);
@@ -45,12 +45,12 @@ int main(int argc, char** argv) {
         b.add(raw.data(), s.w);
     }
     if (in >> b.sensor.sc >> b.sensor.sr) { b.sensor.shade.resize(size_t(b.sensor.sc * b.sensor.sr * 4)); for (auto& v : b.sensor.shade) in >> v; }
-    const int turn = int(o["turn"]);
-    int w = s.cw * b.scale(), h = s.ch * b.scale();
+    const int turn = int(o["turn"]), k = o["k"] > 0 ? int(o["k"]) : b.scale(s.shot);
+    int w = s.cw / 2 * k, h = s.ch / 2 * k;
     if (turn % 180) std::swap(w, h);
     std::vector<uint8_t> out(size_t(w) * size_t(h) * 4);
-    const Report r = b.develop(p, o["down"], turn, out.data(), w * 4);
-    std::fprintf(stderr, "%dx%d 相当于 %d 张，手移 %.1f，提亮 %.2f 档，颜色修正 %.2f，像预览 %.2f，用时 %d+%d+%d+%d+%d 毫秒\n", w, h, r.used, double(r.moved), double(r.gain), double(r.fit), double(r.like), r.ms[0], r.ms[1], r.ms[2], r.ms[3], r.ms[4]);
+    const Report r = b.develop(p, o["down"], turn, k, out.data(), w * 4);
+    std::fprintf(stderr, "%dx%d 相当于 %d 张，手移 %.1f，噪点 %.1e %.1e，提亮 %.2f 档，颜色修正 %.2f，像预览 %.2f，用时 %d+%d+%d+%d+%d 毫秒\n", w, h, r.used, double(r.moved), double(r.shot), double(r.read), double(r.gain), double(r.fit), double(r.like), r.ms[0], r.ms[1], r.ms[2], r.ms[3], r.ms[4]);
     std::ofstream f(argv[2], std::ios::binary);
     f << "P6\n" << w << " " << h << "\n255\n";
     for (size_t i = 0; i < out.size(); i += 4) f.write(reinterpret_cast<char*>(&out[i]), 3);

@@ -30,9 +30,12 @@
 5. 描轮廓的模型 outline.onnx：RTMDet-Ins（OpenMMLab / MMDetection），Apache License 2.0，转换了格式
 6. 补画面的模型 erase.onnx：MI-GAN（https://github.com/Picsart-AI-Research/MI-GAN），MIT License，Copyright (c) 2024 Picsart AI Research (PAIR)，许可证全文同第 1 条
 7. 连拍合成照片的原生代码：颜色标定照搬、合成方法参考了 Luma（https://github.com/ersushilthalor/luma），MIT License，Copyright (c) 2026 Rohit Vilas Ingole，许可证全文同第 1 条
-8. ONNX Runtime（Microsoft），MIT License
-9. AndroidX、Jetpack Compose（The Android Open Source Project），Apache License 2.0
-10. Material Symbols 图标（Google），Apache License 2.0
-11. scripts/photos 里的测试照片来自 scikit-image，公有领域或 CC0，不在安装包里
+8. 实况：一直录、只留最近几秒的做法来自 Grafika（https://github.com/google/grafika），Apache License 2.0；照片后面接视频的格式参考了
+   MotionSaver（https://github.com/Horizen5/MotionSaver，Copyright (c) 2026 MotionSaver contributors）和
+   AppleLivePhotoConvert（https://github.com/soratanmer/AppleLivePhotoConvert，Copyright (c) 2024 ZhiQiu-Kinsey），都是 MIT License，许可证全文同第 1 条
+9. ONNX Runtime（Microsoft），MIT License
+10. AndroidX、Jetpack Compose（The Android Open Source Project），Apache License 2.0
+11. Material Symbols 图标（Google），Apache License 2.0
+12. scripts/photos 里的测试照片来自 scikit-image，公有领域或 CC0，不在安装包里
 
 Apache License 2.0 全文：https://www.apache.org/licenses/LICENSE-2.0

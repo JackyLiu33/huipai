@@ -1,7 +1,8 @@
 // 对齐和合成。
 // 对齐：先估整张画面怎么动（平移、旋转、缩放、果冻效应），再让每一小块自己微调，近处远处动得不一样也对得上。
 // 合成：照 Wronski 等人 2019 年的做法（Google 的 Super Res Zoom），每个点直接从好几张原始数据里取离它最近的
-// 真实采样，不再靠猜颜色补点；手抖正好让各张采到不同的位置，所以比单张更清楚。对不上的（走动的人）就只用那一张。
+// 真实采样，不再靠猜颜色补点；手抖正好让各张采到不同的位置，所以比单张更清楚，光线够时还能多洗出一倍多的像素。
+// 对不上的（走动的人）就只用那一张。
 #include <chrono>
 
 #include "dark.h"
@@ -190,6 +191,45 @@ Field track(const std::vector<Plane>& ref, const std::vector<Plane>& alt, const 
     return d;
 }
 
+/// 量一量真实的噪点：同一处景物在两张里的差，再去掉缓慢的变化，剩下的就是噪点。手机报的数不一定准，差得多就以量的为准。
+void measure(Sensor& s, const std::vector<std::vector<uint16_t>>& raw, size_t ref, const std::vector<Field>& field) {
+    constexpr int B = 16;
+    std::array<std::vector<float>, 14> seen;      // 按亮度分组，每组差一倍
+    std::array<double, 14> level{};
+    for (int y = B; y + 2 * B < s.ch; y += 3 * B) for (int x = B; x + 2 * B < s.cw; x += 4 * B) {
+        size_t f = ref;
+        float off = .3f;
+        int ix = 0, iy = 0;
+        for (size_t i = 0; i < raw.size(); ++i) if (i != ref) {      // 挑一张正好挪了整格的，纹理才能抵消干净
+            const auto [dx, dy] = field[i].row((y + B / 2) / (2 * N))[(x + B / 2) / (2 * N)];
+            const float u = std::round(dx), v = std::round(dy), e = std::hypot(dx - u, dy - v);
+            const int X = x + 2 * int(u), Y = y + 2 * int(v);
+            if (e < off && X >= 2 && Y >= 0 && X + B + 2 < s.cw && Y + B < s.ch) { off = e; f = i; ix = X; iy = Y; }
+        }
+        if (f == ref) continue;
+        float m = 0, q = 0;
+        for (int j = 0; j < B; ++j) {
+            const uint16_t *r = raw[ref].data() + size_t(y + j) * size_t(s.cw) + x, *t = raw[f].data() + size_t(iy + j) * size_t(s.cw) + ix;
+            const auto d = [&](int i) { return float(t[i]) - float(r[i]); };
+            for (int i = 0; i < B; ++i) { const float e = d(i) - .5f * (d(i - 2) + d(i + 2)); q += e * e; m += float(r[i]) - s.black[size_t(((j & 1) << 1) | (i & 1))]; }
+        }
+        const float full = s.white - s.black[0];
+        m = std::max(m / (B * B * full), 1e-4f); q /= 3 * B * B * full * full;
+        const auto k = size_t(std::clamp(int(-std::log2(m)), 0, 13));
+        seen[k].push_back(q); level[k] += m;
+    }
+    // 方差 = shot·亮度 + read，按误差的比例拟合；手机报的数也算一票，不够量的时候就听它的
+    double xx = 5e-4, xy = 0, yy = 5e-4, xv = 5e-4, yv = 5e-4;      // 以“手机报的几倍”为单位
+    for (size_t k = 0; k < seen.size(); ++k) if (seen[k].size() >= 24) {
+        const double v = 1.06 * quantile(seen[k], .3f), a = s.shot * level[k] / double(seen[k].size()) / v, b = s.read / v;
+        xx += a * a; xy += a * b; yy += b * b; xv += a; yv += b;
+    }
+    const double det = xx * yy - xy * xy;
+    double shot = (xv * yy - yv * xy) / det, read = (yv * xx - xv * xy) / det;
+    if (read < 0) { read = 0; shot = xv / xx; } else if (shot < 0) { shot = 0; read = yv / yy; }
+    s.shot *= float(std::clamp(shot, .4, 12.)); s.read *= float(std::clamp(read, .4, 30.));
+}
+
 /// 参考帧的样子，用来判断别的几张信不信得过。
 struct Guide { Plane soft, mean, var; };
 
@@ -224,10 +264,21 @@ std::vector<uint8_t> trust(const Guide& g, const Plane& soft, const Plane& mean,
 
 /// 一行里三种颜色各攒了多少（单双列分开放，好一次算 8 个点）。
 struct Line {
-    std::vector<float> n[3][2], d[3][2];
-    explicit Line(int w) { for (int c = 0; c < 3; ++c) for (int p = 0; p < 2; ++p) { n[c][p].resize(size_t(w / 2 + 8)); d[c][p].resize(size_t(w / 2 + 8)); } }
-    void clear() { for (int c = 0; c < 3; ++c) for (int p = 0; p < 2; ++p) { std::fill(n[c][p].begin(), n[c][p].end(), 0.f); std::fill(d[c][p].begin(), d[c][p].end(), 0.f); } }
+    enum { SUM, W, X, Y, XX, XY, YY, ALL };      // 总和、总分量、采到的这些点偏了多少（一次、二次）
+    std::vector<float> v[ALL][3][2];
+    explicit Line(int w) { for (auto& a : v) for (auto& c : a) for (auto& p : c) p.resize(size_t(w / 2 + 8)); }
+    void clear() { for (auto& a : v) for (auto& c : a) for (auto& p : c) std::fill(p.begin(), p.end(), 0.f); }
 };
+
+/// 出图的第 i 个点落在原始数据的哪里：离哪个点最近、偏多少。出图的 k 个点对着原始数据的 2 个。
+/// 一倍半时让每三个点里有一个正好压在采样上（整张挪了六分之一个点，看不出来）：几种位置的清楚程度差得最少，边缘上才没有一格一格的印子。
+struct Spot { int at; float off; };
+Spot spot(int i, int k) {
+    const float p = float(i % k) * 2 / float(k) - (k == 4 ? .25f : 0);
+    const int a = p > .6f;
+    return {i / k * 2 + a, p - float(a)};
+}
+constexpr float SKIP = 9;      // 这一列不用算
 
 struct Merge {
     const Sensor& s;
@@ -238,8 +289,8 @@ struct Merge {
     std::array<int, 4> col;
     float tight;      // 取采样时看多近：噪点少就只要最近的，更清楚；噪点多就多看几个，更干净
 
-    /// 输出第 y 行：每个点从各张里取最近的 3×3 个采样，离得越近分量越重。(ox, oy) 是这个点偏离采样格子多少。
-    void line(int y, float ox, float oy, float sg, float sc, Line& l) const {
+    /// 输出第 y 行：每个点从各张里取最近的 3×3 个采样，离得越近分量越重。(ox, oy) 是要的点偏离采样格子多少，单双列各有各的 ox。
+    void line(int y, std::array<float, 2> ox, float oy, float sg, float sc, Line& l) const {
         const int w = s.cw, h = s.ch;
         l.clear();
         for (size_t f = 0; f < raw.size(); ++f) {
@@ -247,19 +298,22 @@ struct Merge {
             const auto* d = own ? nullptr : field[f].row(y / (2 * N));
             const uint8_t* trusted = own ? nullptr : ok[f].data() + size_t(y / 2) * size_t(w / 2);
             for (int x0 = 0; x0 < w; x0 += 2 * N) {
-                float qx = ox, qy = oy, rob[N];
+                float qx = 0, qy = oy, rob[N];
                 if (own) std::fill(rob, rob + N, 1.f);
                 else {
-                    qx += 2 * d[x0 / (2 * N)][0]; qy += 2 * d[x0 / (2 * N)][1];
+                    qx = 2 * d[x0 / (2 * N)][0]; qy += 2 * d[x0 / (2 * N)][1];
                     float any = 0;
                     for (int m = 0; m < N; ++m) { rob[m] = float(trusted[std::min(x0 / 2 + m, w / 2 - 1)]) / 255.f; any += rob[m]; }
                     if (any == 0) continue;
                 }
-                const int ix = int(std::lround(qx)), iy = int(std::lround(qy));
-                const float fx = qx - float(ix), fy = qy - float(iy);
-                const bool inside = x0 + ix - 1 >= 0 && x0 + ix + 2 * N < w;
-                for (int p = 0; p < 2; ++p) {
-                    float sum[3][N] = {}, weight[3] = {}, base[3] = {};
+                const int iy = int(std::lround(qy));
+                const float fy = qy - float(iy);
+                for (int p = 0; p < 2; ++p) if (ox[size_t(p)] < SKIP) {
+                    const float at = qx + ox[size_t(p)];
+                    const int ix = int(std::lround(at));
+                    const float fx = at - float(ix);
+                    const bool inside = x0 + ix - 1 >= 0 && x0 + ix + 2 * N < w;
+                    float sum[3][N] = {}, zero[3] = {}, off[Line::ALL][3] = {};
                     for (int j = -1; j <= 1; ++j) {
                         int yy = y + iy + j;
                         yy = yy < 0 ? -yy : yy >= h ? 2 * h - 2 - yy : yy;      // 对着边照镜子，单双行不会乱
@@ -268,26 +322,63 @@ struct Merge {
                         for (int i = -1; i <= 1; ++i) {
                             const size_t k = size_t(((yy & 1) << 1) | ((p + ix + i) & 1));
                             const int c = col[k];
-                            const float d2 = (float(i) - fx) * (float(i) - fx) + (float(j) - fy) * (float(j) - fy), g = std::exp(-d2 * (c == 1 ? sg : sc)), u = g / (s.white - s.black[k]);
-                            weight[c] += g; base[c] += u * s.black[k];
-                            const int at = x0 + p + ix + i;
-                            if (inside) { const uint16_t* q = r + at; for (int m = 0; m < N; ++m) sum[c][m] += u * float(q[2 * m]); }
-                            else for (int m = 0; m < N; ++m) { int xx = at + 2 * m; xx = xx < 0 ? -xx : xx >= w ? 2 * w - 2 - xx : xx; sum[c][m] += u * float(r[std::clamp(xx, 0, w - 1)]); }
+                            const float dx = float(i) - fx, dy = float(j) - fy, g = std::exp(-(dx * dx + dy * dy) * (c == 1 ? sg : sc)), u = g / (s.white - s.black[k]);
+                            zero[c] += u * s.black[k];
+                            off[Line::W][c] += g; off[Line::X][c] += g * dx; off[Line::Y][c] += g * dy; off[Line::XX][c] += g * dx * dx; off[Line::XY][c] += g * dx * dy; off[Line::YY][c] += g * dy * dy;
+                            const int to = x0 + p + ix + i;
+                            if (inside) { const uint16_t* q = r + to; for (int m = 0; m < N; ++m) sum[c][m] += u * float(q[2 * m]); }
+                            else for (int m = 0; m < N; ++m) { int xx = to + 2 * m; xx = xx < 0 ? -xx : xx >= w ? 2 * w - 2 - xx : xx; sum[c][m] += u * float(r[std::clamp(xx, 0, w - 1)]); }
                         }
                     }
+                    const int e = std::min(N, w / 2 - x0 / 2);
                     for (int c = 0; c < 3; ++c) {
-                        float *n = l.n[c][p].data() + x0 / 2, *d = l.d[c][p].data() + x0 / 2;
-                        const int e = std::min(N, w / 2 - x0 / 2);
-                        for (int m = 0; m < e; ++m) { n[m] += rob[m] * (sum[c][m] - base[c]); d[m] += rob[m] * weight[c]; }
+                        for (int a = 0; a < Line::ALL; ++a) {
+                            float* q = l.v[a][c][p].data() + x0 / 2;
+                            if (a == Line::SUM) for (int m = 0; m < e; ++m) q[m] += rob[m] * (sum[c][m] - zero[c]);
+                            else for (int m = 0; m < e; ++m) q[m] += rob[m] * off[a][c];
+                        }
                     }
                 }
             }
         }
     }
 
-    /// 合成一条（y0..y1 行）写进 out。k 倍尺寸。
+    /// 暗角要补多少倍。
+    float gain(size_t c, float x, float y) const {
+        if (s.shade.empty()) return 1.f;
+        const float fx = (x + float(s.x)) / float(s.w - 1) * float(s.sc - 1), fy = (y + float(s.y)) / float(s.h - 1) * float(s.sr - 1);
+        const int i = std::clamp(int(fx), 0, s.sc - 2), j = std::clamp(int(fy), 0, s.sr - 2);
+        const auto g = [&](int u, int v) { const float* q = &s.shade[size_t(v * s.sc + u) * 4]; return c == 0 ? q[0] : c == 2 ? q[3] : .5f * (q[1] + q[2]); };
+        const float u = fx - float(i), v = fy - float(j);
+        return lerp(lerp(g(i, j), g(i + 1, j), u), lerp(g(i, j + 1), g(i + 1, j + 1), u), v);
+    }
+
+    /// 合成以后各处还剩多少噪点。q 是颜色矩阵。
+    Noise left(const Vec3& wb, const Mat3& q) const;
+
+    /// 合成一条（原始数据的 y0..y1 行）写进 out。出图的 k 个点对着原始数据的 2 个。
     void strip(int y0, int y1, int k, const Vec3& wb, Rgb& out) const;
 };
+
+Noise Merge::left(const Vec3& wb, const Mat3& q) const {
+    const int nx = (s.cw + GRID - 1) / GRID, ny = (s.ch + GRID - 1) / GRID;
+    Noise n;
+    n.a.fill(Plane(nx, ny)); n.b = n.a;
+    n.tight = tight;
+    std::array<Vec3, 3> mix;      // 亮度、红差、蓝差各由三种相机颜色怎么配出来
+    for (size_t c = 0; c < 3; ++c) { const float l = LUM[0] * q[c] + LUM[1] * q[3 + c] + LUM[2] * q[6 + c]; mix[0][c] = l; mix[1][c] = q[c] - l; mix[2][c] = q[6 + c] - l; }
+    for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+        float sum = 0;
+        int e = 0;
+        for (int y = j * GRID / 2; y < std::min(s.ch / 2, (j + 1) * GRID / 2); y += 3) for (int x = i * GRID / 2; x < std::min(s.cw / 2, (i + 1) * GRID / 2); x += 3, ++e) for (const auto& o : ok) if (!o.empty()) sum += o[size_t(y) * size_t(s.cw / 2) + size_t(x)];
+        const float many = 1 + sum / (255.f * float(std::max(1, e)));
+        for (size_t c = 0; c < 3; ++c) {
+            const float g = wb[c] * gain(c, float(i * GRID + GRID / 2), float(j * GRID + GRID / 2)), t = (c == 1 ? 1.f : 2.f) / many;      // 红、蓝的采样只有绿的一半
+            for (size_t p = 0; p < 3; ++p) { n.a[p].at(i, j) += s.shot * t * mix[p][c] * mix[p][c] * g; n.b[p].at(i, j) += s.read * t * mix[p][c] * mix[p][c] * g * g; }
+        }
+    }
+    return n;
+}
 
 /// 从合成好的马赛克补出三种颜色（Hamilton-Adams）：各张没采到的地方用它顶上。
 void demosaic(const Plane& m, int top, const std::array<int, 4>& col, Rgb& o) {
@@ -301,7 +392,7 @@ void demosaic(const Plane& m, int top, const std::array<int, 4>& col, Rgb& o) {
         const float hh = 2 * c - at(m, x - 2, y) - at(m, x + 2, y), vv = 2 * c - at(m, x, y - 2) - at(m, x, y + 2);
         const float a = std::abs(l - r) + std::abs(hh) + 1e-5f, b = std::abs(u - d) + std::abs(vv) + 1e-5f;      // 顺着边缘的方向补
         const float eh = .5f * (l + r) + .25f * hh, ev = .5f * (u + d) + .25f * vv, lo = std::min({l, r, u, d}), hi = std::max({l, r, u, d});
-        o[1].at(x, y) = std::clamp(a < .5f * b ? eh : b < .5f * a ? ev : (eh * b + ev * a) / (a + b), lo - .35f * (hi - lo), hi + .35f * (hi - lo));
+        o[1].at(x, y) = std::clamp(a < .5f * b ? eh : b < .5f * a ? ev : (eh * b + ev * a) / (a + b), std::max(lo - .35f * (hi - lo), .5f * lo), hi + .35f * (hi - lo));      // 很亮的东西旁边，算出来的不能比四周都黑一大截
     }
     const auto diff = [&](int x, int y) { return at(m, x, y) - at(o[1], x, y); };
     for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
@@ -319,52 +410,39 @@ void demosaic(const Plane& m, int top, const std::array<int, 4>& col, Rgb& o) {
 void Merge::strip(int y0, int y1, int k, const Vec3& wb, Rgb& out) const {
     constexpr int M = 4;      // 上下多算几行，去马赛克要看邻居
     const int w = s.cw, a = std::max(0, y0 - M), b = std::min(s.ch, y1 + M), h = b - a;
-    const float full = std::min({wb[0], wb[1], wb[2]});
+    const float full = std::min({wb[0], wb[1], wb[2]}), near = tight * float(k) / 2;
     Line l(w);
-    Rgb got{Plane(w, h), Plane(w, h), Plane(w, h)}, share = got, dem = got;
     Plane mosaic(w, h);
-    const auto spread = [&](Rgb& v, Rgb& t, int row) {      // 攒好的一行 → 颜色和“采到多少”
-        for (size_t c = 0; c < 3; ++c) for (int x = 0; x < w; ++x) {
-            const float d = l.d[c][x & 1][size_t(x / 2)];
-            v[c].at(x, row) = l.n[c][x & 1][size_t(x / 2)] / (d + 1e-6f) * wb[c]; t[c].at(x, row) = d;
-        }
-    };
     for (int y = a; y < b; ++y) {
-        line(y, 0, 0, tight, .62f * tight, l);
-        spread(got, share, y - a);
-        for (int x = 0; x < w; ++x) mosaic.at(x, y - a) = got[size_t(col[size_t(((y & 1) << 1) | (x & 1))])].at(x, y - a);
+        line(y, {0, 0}, 0, tight, .62f * tight, l);
+        for (int x = 0; x < w; ++x) { const auto c = size_t(col[size_t(((y & 1) << 1) | (x & 1))]), p = size_t(x & 1), i = size_t(x / 2); mosaic.at(x, y - a) = l.v[Line::SUM][c][p][i] / l.v[Line::W][c][p][i] * wb[c]; }
     }
+    Rgb dem{mosaic, mosaic, mosaic};
     demosaic(mosaic, a, col, dem);
-    const auto shade = [&](size_t c, float x, float y) {
-        if (s.shade.empty()) return 1.f;
-        const float fx = (x + float(s.x)) / float(s.w - 1) * float(s.sc - 1), fy = (y + float(s.y)) / float(s.h - 1) * float(s.sr - 1);
-        const int i = std::clamp(int(fx), 0, s.sc - 2), j = std::clamp(int(fy), 0, s.sr - 2);
-        const auto g = [&](int u, int v) { const float* q = &s.shade[size_t(v * s.sc + u) * 4]; return c == 0 ? q[0] : c == 2 ? q[3] : .5f * (q[1] + q[2]); };
-        const float u = fx - float(i), v = fy - float(j);
-        return lerp(lerp(g(i, j), g(i + 1, j), u), lerp(g(i, j + 1), g(i + 1, j + 1), u), v);
-    };
-    const auto put = [&](int X, int Y, float x, float y, Vec3 v) {
-        const Vec3 g{shade(0, x, y), shade(1, x, y), shade(2, x, y)};
-        const float top = full * std::min({g[0], g[1], g[2]});      // 有一种颜色满了，就当是白，免得亮处发紫
-        for (size_t c = 0; c < 3; ++c) out[c].at(X, Y) = std::clamp(v[c] * g[c], 0.f, top);
-    };
-    if (k == 1) {
-        for (int y = y0; y < y1; ++y) for (int x = 0; x < w; ++x) {
-            Vec3 v;
-            for (size_t c = 0; c < 3; ++c) v[c] = lerp(dem[c].at(x, y - a), got[c].at(x, y - a), smooth(.3f, 1.1f, share[c].at(x, y - a)));
-            put(x, y, float(x), float(y), v);
-        }
-        return;
-    }
-    Rgb fine{Plane(w, 1), Plane(w, 1), Plane(w, 1)}, part = fine;
-    for (int y = y0; y < y1; ++y) for (int q = 0; q < 2; ++q) for (int p = 0; p < 2; ++p) {      // 放大时：每个点分成四个，各自去找最近的采样
-        const float oy = q ? .25f : -.25f, ox = p ? .25f : -.25f;
-        line(y, ox, oy, 2 * tight, 1.24f * tight, l);
-        spread(fine, part, 0);
-        for (int x = 0; x < w; ++x) {
-            Vec3 v;
-            for (size_t c = 0; c < 3; ++c) v[c] = lerp(sample(dem[c], float(x) + ox, float(y - a) + oy), fine[c].at(x, 0), smooth(.25f, 1.f, part[c].at(x, 0)));
-            put(2 * x + p, 2 * y + q, float(x) + ox, float(y) + oy, v);
+
+    for (int Y = y0 / 2 * k; Y < y1 / 2 * k; ++Y) for (int pass = 0; pass < (k > 2 ? 2 : 1); ++pass) {
+        const auto [y, v] = spot(Y, k);
+        const std::array<int, 2> which = k == 3 ? std::array{pass ? k : 0, pass + 1} : std::array{pass, pass + k / 2};      // 双列、单列各出哪一个点
+        std::array<float, 2> ox;
+        for (size_t p = 0; p < 2; ++p) ox[p] = which[p] < k ? spot(which[p], k).off : SKIP;
+        line(y, ox, v, near, .62f * near, l);
+        const int j = std::clamp(y - a, 1, h - 2);
+        for (int x = 0; x < w; ++x) if (const auto p = size_t(x & 1); ox[p] < SKIP) {
+            const auto n = size_t(x / 2);
+            const int i = std::clamp(x, 1, w - 2);
+            const float u = ox[p] + float(x - i), t = v + float(y - a - j), gx = float(x) + ox[p], gy = float(y) + v;
+            const Vec3 up{gain(0, gx, gy), gain(1, gx, gy), gain(2, gx, gy)};
+            const float top = full * std::min({up[0], up[1], up[2]});      // 有一种颜色满了，就当是白，免得亮处发紫
+            for (size_t c = 0; c < 3; ++c) {
+                // 采到的点不正好在要的位置上，也不是一样远近。照底图（dem）在这里的起伏把差的补回来：起伏用周围 3×3 个点拟合的曲面表示。采到得太少就用底图
+                const float *q = dem[c].row(j) + i, *r = q - w, *d = q + w, W = l.v[Line::W][c][p][n], e = 1 / (W + 1e-6f);
+                const float bx = .5f * (q[1] - q[-1]), by = .5f * (d[0] - r[0]), xx = q[1] - 2 * q[0] + q[-1], yy = d[0] - 2 * q[0] + r[0], xy = .25f * (d[1] - d[-1] - r[1] + r[-1]);
+                const float here = q[0] + bx * u + by * t + .5f * xx * u * u + xy * u * t + .5f * yy * t * t;
+                const float bent = (bx + xx * u + xy * t) * l.v[Line::X][c][p][n] + (by + yy * t + xy * u) * l.v[Line::Y][c][p][n] + .5f * xx * l.v[Line::XX][c][p][n] + xy * l.v[Line::XY][c][p][n] + .5f * yy * l.v[Line::YY][c][p][n];
+                const float o = lerp(here, (l.v[Line::SUM][c][p][n] * wb[c] - bent) * e, smooth(.35f - .025f * float(k), 1.2f - .05f * float(k), W));
+                const float lo = std::min({q[-1], q[0], q[1], r[0], d[0]}), hi = std::max({q[-1], q[0], q[1], r[0], d[0]}), m = .5f * (hi - lo);
+                out[c].at(x / 2 * k + which[p], Y) = std::min(std::clamp(o, std::max(lo - m, .5f * lo), hi + m) * up[c], top);      // 暗处会有负数，留着：现在就抹成零，暗处平均下来会偏亮
+            }
         }
     }
 }
@@ -415,9 +493,9 @@ void Burst::add(const uint16_t* data, int stride) {
     raw_.push_back(std::move(f));
 }
 
-int Burst::scale() const { return sensor.cw * 17 < sensor.w * 10 && raw_.size() > 3 ? 2 : 1; }
+int Burst::scale(float shot) const { return raw_.size() < 4 ? 2 : sensor.cw * 17 < sensor.w * 10 ? 4 : shot < 4e-4f ? 3 : 2; }
 
-Report Burst::develop(const Preview& p, float down, int turn, uint8_t* rgba, int stride) {
+Report Burst::develop(const Preview& p, float down, int turn, int k, uint8_t* rgba, int stride) {
     Report o;
     auto t = std::chrono::steady_clock::now();
     const auto lap = [&] { const auto n = std::chrono::steady_clock::now(); const int ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(n - t).count()); t = n; return ms; };
@@ -447,7 +525,7 @@ Report Burst::develop(const Preview& p, float down, int turn, uint8_t* rgba, int
         for (int y = 1; y < g.h; ++y) for (int x = 1; x < g.w; ++x) e += std::abs(g.at(x, y) - g.at(x - 1, y)) + std::abs(g.at(x, y) - g.at(x, y - 1));
         if (e > best) { best = e; ref = i; }
     }
-    Merge m{sensor, raw_, ref, std::vector<Field>(raw_.size()), std::vector<std::vector<uint8_t>>(raw_.size()), col, lerp(4.2f, 1.9f, smooth(.003f, .012f, .5f * std::sqrt(sensor.shot)))};
+    Merge m{sensor, raw_, ref, std::vector<Field>(raw_.size()), std::vector<std::vector<uint8_t>>(raw_.size()), col, 0};
     double trusted = 0;
     if (raw_.size() > 1) {
         const Plane g = green(raw_[ref]);
@@ -459,35 +537,37 @@ Report Burst::develop(const Preview& p, float down, int turn, uint8_t* rgba, int
         const Corners c = corners(pyr, sensor, nx, ny);
         std::vector<double> share(raw_.size());
         std::vector<float> far(raw_.size());
-        const int team = std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 4);      // 几张同时对，每张用两个核
-        std::atomic<size_t> next{0};
-        const auto work = [&] {
-            crowd = team;
-            for (size_t i; (i = next++) < raw_.size();) if (i != ref) {
-                const Plane a = green(raw_[i]);
-                const auto other = pyramid(a);
-                m.field[i] = track(pyr, other, c, nx, ny);
-                m.ok[i] = trust(guide, other[0], box(a, 2), m.field[i], sensor);
-                for (size_t k = 0; k < m.ok[i].size(); k += 7) share[i] += m.ok[i][k];
-                share[i] *= 7 / 255. / double(m.ok[i].size());
-                const auto [dx, dy] = m.field[i].row(m.field[i].ny / 2)[m.field[i].nx / 2];
-                far[i] = 2 * std::hypot(dx, dy);
-            }
+        const int team = std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 4);      // 几张同时做，每张用两个核
+        const auto each = [&](auto&& f) {
+            std::atomic<size_t> next{0};
+            std::vector<std::thread> t;
+            for (int i = 0; i < team; ++i) t.emplace_back([&] { crowd = team; for (size_t k; (k = next++) < raw_.size();) if (k != ref) f(k); });
+            for (auto& i : t) i.join();
         };
-        std::vector<std::thread> t;
-        for (int i = 0; i < team; ++i) t.emplace_back(work);
-        for (auto& i : t) i.join();
+        each([&](size_t i) {
+            m.field[i] = track(pyr, pyramid(green(raw_[i])), c, nx, ny);
+            const auto [dx, dy] = m.field[i].row(m.field[i].ny / 2)[m.field[i].nx / 2];
+            far[i] = 2 * std::hypot(dx, dy);
+        });
+        measure(sensor, raw_, ref, m.field);
+        each([&](size_t i) {
+            const Plane a = green(raw_[i]);
+            m.ok[i] = trust(guide, blur(a), box(a, 2), m.field[i], sensor);
+            for (size_t k = 0; k < m.ok[i].size(); k += 7) share[i] += m.ok[i][k];
+            share[i] *= 7 / 255. / double(m.ok[i].size());
+        });
         for (double v : share) trusted += v;
         o.moved = *std::max_element(far.begin(), far.end());
     }
-    o.used = int(std::lround(1 + trusted));
+    m.tight = lerp(4.2f, 1.9f, smooth(.003f, .012f, .5f * std::sqrt(sensor.shot)));
+    o.used = int(std::lround(1 + trusted)); o.shot = sensor.shot; o.read = sensor.read;
     o.ms[0] = lap();
 
-    const int k = scale();
     Rgb c;
-    c.fill(Plane(sensor.cw * k, sensor.ch * k));
-    rows(sensor.ch, 64, [&](int a, int b) { m.strip(a, b, k, {sensor.neutral[1] / sensor.neutral[0], 1, sensor.neutral[1] / sensor.neutral[2]}, c); });
-    m.ok.clear(); raw_.clear(); raw_.shrink_to_fit();
+    c.fill(Plane(sensor.cw / 2 * k, sensor.ch / 2 * k));
+    const Vec3 wb{sensor.neutral[1] / sensor.neutral[0], 1, sensor.neutral[1] / sensor.neutral[2]};
+    rows(sensor.ch, 64, [&](int a, int b) { m.strip(a, b, k, wb, c); });
+    raw_.clear(); raw_.shrink_to_fit();
     o.ms[1] = lap();
 
     const Mat3 q = match(c, sensor, p, o.fit);
@@ -497,12 +577,12 @@ Report Burst::develop(const Preview& p, float down, int turn, uint8_t* rgba, int
             c[0].v[i] = q[0] * r + q[1] * g + q[2] * l; c[1].v[i] = q[3] * r + q[4] * g + q[5] * l; c[2].v[i] = q[6] * r + q[7] * g + q[8] * l;
         }
     });
-    quiet(c, .5f * std::sqrt(sensor.shot / float(o.used)));
+    const Plane sure = clean(c, m.left(wb, q), k);
     o.ms[2] = lap();
 
     // 提亮多少：让中间调和预览一样亮
     Plane y(128, 96);
-    for (int j = 0; j < y.h; ++j) for (int i = 0; i < y.w; ++i) { float e = 0; int n = 0; for (int v = j * c[0].h / y.h; v < (j + 1) * c[0].h / y.h; v += 3) for (int u = i * c[0].w / y.w; u < (i + 1) * c[0].w / y.w; u += 3, ++n) e += std::max(0.f, LUM[0] * c[0].at(u, v) + LUM[1] * c[1].at(u, v) + LUM[2] * c[2].at(u, v)); y.at(i, j) = e / float(n); }
+    for (int j = 0; j < y.h; ++j) for (int i = 0; i < y.w; ++i) { float e = 0; int n = 0; for (int v = j * c[0].h / y.h; v < (j + 1) * c[0].h / y.h; v += 3) for (int u = i * c[0].w / y.w; u < (i + 1) * c[0].w / y.w; u += 3, ++n) e += LUM[0] * c[0].at(u, v) + LUM[1] * c[1].at(u, v) + LUM[2] * c[2].at(u, v); y.at(i, j) = std::max(0.f, e / float(n)); }
     std::vector<float> want;
     for (const Vec3& v : p.px) want.push_back(encode(LUM[0] * v[0] + LUM[1] * v[1] + LUM[2] * v[2]));
     float ev = down;
@@ -533,14 +613,15 @@ Report Burst::develop(const Preview& p, float down, int turn, uint8_t* rgba, int
         if (vb > .002f * n) o.like = (ab - sa * sb / n) / std::sqrt(va * vb + 1e-9f);      // 一片空白的画面比不出来，就当像
     }
     o.ms[3] = lap();
-    finish(c);
+    finish(c, sure, k);
     // 写出去的时候顺便转正
     const int W = c[0].w, H = c[0].h, w = turn % 180 ? H : W, h = turn % 180 ? W : H;
     rows(h, 64, [&](int a, int b) {
         for (int j0 = a; j0 < b; j0 += 16) for (int i0 = 0; i0 < w; i0 += 16) for (int j = j0; j < std::min(b, j0 + 16); ++j) for (int i = i0; i < std::min(w, i0 + 16); ++i) {
             const int x = turn == 90 ? j : turn == 180 ? W - 1 - i : turn == 270 ? W - 1 - j : i, y = turn == 90 ? H - 1 - i : turn == 180 ? H - 1 - j : turn == 270 ? i : j;
             uint8_t* q = rgba + size_t(j) * size_t(stride) + size_t(i) * 4;
-            for (size_t n = 0; n < 3; ++n) q[n] = uint8_t(c[n].at(x, y) * 255 + .5f);
+            const float s = .06711056f * float(i) + .00583715f * float(j), d = 52.9829189f * (s - std::floor(s)), grain = d - std::floor(d);      // 看不见的一点点颗粒：不加的话，暗处干净的渐变会一圈一圈的
+            for (size_t n = 0; n < 3; ++n) q[n] = uint8_t(std::min(255.f, c[n].at(x, y) * 255 + grain));
             q[3] = 255;
         }
     });

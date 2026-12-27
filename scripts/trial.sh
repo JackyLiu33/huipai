@@ -7,7 +7,6 @@ SHOTS=/tmp/shots; mkdir -p $SHOTS
 shot() { adb exec-out screencap -p > /tmp/s.png; python3 -c "from PIL import Image; Image.open('/tmp/s.png').convert('RGB').resize((540,1200)).save('$SHOTS/$1.jpg',quality=85)" 2>/dev/null || cp /tmp/s.png "$SHOTS/$1.png"; }
 finish() {
   rc=$?
-  adb logcat -d -v time 2>/dev/null | grep -E "Huipai|AndroidRuntime|onnx|FATAL|lowmemory|DEBUG  " | tail -9000 > /tmp/logcat.txt
   adb logcat -d 2>/dev/null | grep -A 25 "FATAL EXCEPTION" | tail -60
   shot 99-end
   sleep 1
@@ -18,6 +17,8 @@ pip install -q pillow 2>/dev/null
 adb shell settings put global hide_error_dialogs 1
 adb install -r app/build/outputs/apk/release/*.apk || exit 1
 adb logcat -G 8M; adb logcat -c
+# 边跑边记，中途被掐断也有日志
+nohup adb logcat -v time 2>/dev/null | grep --line-buffered -E "Huipai|E/AndroidRuntime|onnx|FATAL|lowmemory|am_kill|am_proc_died|Killing|has died|DEBUG  |Camera3|CameraDevice|MPEG4Writer|AudioRecord" > /tmp/logcat.txt &
 sleep 15   # 等模拟手机自己的桌面缓过来
 
 echo "== 1. 第一次打开"
@@ -60,6 +61,14 @@ echo "== 拍出来的照片"
 for p in $(adb shell "ls /sdcard/DCIM/会拍/" | tr -d '\r' | tail -6); do adb pull "/sdcard/DCIM/会拍/$p" /tmp/p.jpg > /dev/null 2>&1; python3 -c "
 from PIL import Image; i=Image.open('/tmp/p.jpg'); e=i.getexif(); print('$p', i.size, '方向', e.get(274), '拍摄参数', dict(e.get_ifd(0x8769)).get(33434), dict(e.get_ifd(0x8769)).get(34855)); i.convert('RGB').resize((i.width*900//max(i.size), i.height*900//max(i.size))).save('$SHOTS/photo-${p%.jpg}.jpg', quality=88)"; done
 
+echo "== 实况"
+i=0; for P in $(adb shell "ls /sdcard/DCIM/会拍/" | tr -d '\r' | grep MVIMG | head -3); do i=$((i+1)); adb pull "/sdcard/DCIM/会拍/$P" $SHOTS/live$i.jpg | tail -1; done
+python3 - $SHOTS/live*.jpg <<'PY'
+import re, sys
+for f in sys.argv[1:]: b = open(f, 'rb').read(); n = int(re.search(rb'MicroVideoOffset="(\d+)"', b)[1]); print('整个', len(b), '视频', n, '视频开头', b[-n + 4:-n + 8], '照片结尾', b[-n - 2:-n], '0x8897', b'\x88\x97\x00\x01\x00\x00\x00\x01\x01' in b[:70000])
+PY
+
+if grep -q "麦克风不该开着" /tmp/trial.log; then exit 1; fi
 echo "== 有没有崩溃"
 if adb logcat -d | grep -A 3 "FATAL EXCEPTION" | grep -q "Process: $PKG"; then echo "崩溃了"; exit 1; fi
 adb shell pidof $PKG > /dev/null || { echo "App 不在了"; exit 1; }

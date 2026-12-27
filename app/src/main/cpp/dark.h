@@ -50,6 +50,7 @@ struct Preview {
 struct Report {
     int used = 1;             // 相当于几张叠在一起
     float moved = 0;          // 连拍期间手移动了多少像素
+    float shot = 0, read = 0; // 实际量出来的噪点
     float gain = 0;           // 提亮了几档
     float fit = 0;            // 颜色按预览修正了多少
     float like = 1;           // 洗出来的和预览有多像（-1..1）。不像就是哪里读错了，不能用
@@ -63,10 +64,10 @@ public:
     void add(const uint16_t* data, int stride);
     void drop(int which) { raw_.erase(raw_.begin() + which); }
     int size() const { return int(raw_.size()); }
-    /// 出图是原始数据的几倍大：放大拍的时候是 2 倍
-    int scale() const;
-    /// 合成一张照片。down 是连拍时故意少曝了几档；turn 是顺时针转多少度才正。
-    Report develop(const Preview& p, float down, int turn, uint8_t* rgba, int stride);
+    /// 出图多大，以半倍为单位（出图的几个点对着原始数据的 2 个）：放大拍的时候 4，光线够 3，太暗 2（再大也没有更多细节）。shot 是噪点
+    int scale(float shot) const;
+    /// 合成一张照片。down 是连拍时故意少曝了几档；turn 是顺时针转多少度才正；k 就是 scale。
+    Report develop(const Preview& p, float down, int turn, int k, uint8_t* rgba, int stride);
 
 private:
     std::vector<std::vector<uint16_t>> raw_;
@@ -124,7 +125,10 @@ inline std::array<int, 4> colors(int cfa) {
 
 Plane box(const Plane& s, int r);         // 方框平均
 Plane blur(const Plane& s);               // 1-4-6-4-1
-Plane half(const Plane& s);               // 缩一半
+Plane half(const Plane& s);               // 缩一半（两两平均）
+Plane shrink(const Plane& s);             // 先模糊再隔一个取一个，和 grow 配着拆金字塔用
+Plane grow(const Plane& s, int w, int h); // 放大一倍
+void grow(const Plane& s, int y, int w, float* o);      // 只放大出第 y 行
 float quantile(std::vector<float> v, float p);
 
 /// 从亮度图（线性，1 = 正常曝光时刚好全白）算出融合后的明暗（照片里的数值 0..1）。
@@ -140,7 +144,12 @@ constexpr float CONTRAST = .4f;
 void light(Rgb& c, float gain, float down, float up, float contrast);
 /// 白平衡以后的相机颜色 → 线性 sRGB
 Mat3 calibrate(const Sensor& s);
-void quiet(Rgb& c, float noise);          // 去彩色噪点（线性）
-void finish(Rgb& c);                      // 去噪点、锐化（照片数值）
+
+/// 合成以后各处还剩多少噪点。每 GRID×GRID 个点（按原始数据算）一格，亮度、红差、蓝差各一份：方差 = a·亮度 + b。
+/// 暗角补得多的、叠的张数少的地方，噪点大。
+constexpr int GRID = 32;
+struct Noise { std::array<Plane, 3> a, b; float tight = 0; };      // tight 见 Merge
+Plane clean(Rgb& c, const Noise& n, int k);                 // 去噪点（线性）。k 同 Burst::scale
+void finish(Rgb& c, const Plane& sure, int k);              // 锐化（照片数值）
 
 }  // namespace dark

@@ -20,13 +20,17 @@ object Dark {
     external fun open(w: Int, h: Int, x: Int, y: Int, cw: Int, ch: Int, cfa: Int): Long
     external fun add(at: Long, raw: ByteBuffer, stride: Int)
     external fun drop(at: Long, which: Int)
-    external fun scale(at: Long): Int
-    external fun develop(at: Long, facts: FloatArray, sc: Int, sr: Int, shade: FloatArray, pw: Int, ph: Int, preview: FloatArray, down: Float, turn: Int, out: Bitmap): String?
+    /** 出图多大，以半倍为单位：4 是放大拍的，3 是光线够、能多出细节的，2 是和原始数据一样大。 */
+    external fun scale(at: Long, noise: Float): Int
+    external fun develop(at: Long, facts: FloatArray, sc: Int, sr: Int, shade: FloatArray, pw: Int, ph: Int, preview: FloatArray, down: Float, turn: Int, k: Int, out: Bitmap): String?
     external fun close(at: Long)
 
     /** 压亮处、提暗处，直接改在 [photo] 上。返回亮处压了几档、暗处提了几档；本来就好的不动，都是 0。 */
     external fun relight(photo: Bitmap): FloatArray
 }
+
+/** 进了多少光：快门 × 感光度。 */
+fun CaptureResult.light() = (this[CaptureResult.SENSOR_EXPOSURE_TIME] ?: 1) * (this[CaptureResult.SENSOR_SENSITIVITY] ?: 1).toFloat()
 
 /**
  * 正在攒的一次连拍。
@@ -41,6 +45,9 @@ class Burst(private val lens: CameraCharacteristics, private val w: Int, private
     private val at = Dark.open(w, h, (real.left + (real.width() - cw) / 2) / 2 * 2, (real.top + (real.height() - ch) / 2) / 2 * 2, cw, ch, (lens[CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT] ?: 0) and 3)
     private val times = ArrayList<Long>()
     val size get() = times.size
+    /** 每张大概多亮，隔几千个点取一个算的。这一组应该一样亮。 */
+    private val levels = ArrayList<Float>()
+    val uneven get() = levels.max() > 1.25f * levels.min()
     /** 感光元件报的各种数，找毛病用。 */
     var about = ""
         private set
@@ -49,6 +56,8 @@ class Burst(private val lens: CameraCharacteristics, private val w: Int, private
         val p = raw.planes[0]
         if (BuildConfig.TRIAL) kept += ByteArray(p.buffer.remaining()).also { b -> p.buffer.duplicate().get(b) } to p.rowStride
         Dark.add(at, p.buffer, p.rowStride / 2)
+        val b = p.buffer.asShortBuffer()
+        levels += (0 until b.limit() step 4001).map { b.get(it).toInt() and 0xFFFF }.average().toFloat() - lens[CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN]!!.getOffsetForIndex(0, 0) + 1
         times += raw.timestamp
     }
 
@@ -76,13 +85,14 @@ class Burst(private val lens: CameraCharacteristics, private val w: Int, private
         val map = shot[CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP]?.takeIf { lens[CameraCharacteristics.SENSOR_INFO_LENS_SHADING_APPLIED] != true && it.columnCount > 1 && it.rowCount > 1 }
         val shade = FloatArray(map?.gainFactorCount ?: 0).also { map?.copyGainFactors(it, 0) }
 
-        val k = Dark.scale(at)
-        val out = if (turn % 180 == 0) Bitmap.createBitmap(cw * k, ch * k, Bitmap.Config.ARGB_8888) else Bitmap.createBitmap(ch * k, cw * k, Bitmap.Config.ARGB_8888)
+        val k = Dark.scale(at, shotNoise.toFloat())
+        val (tw, th) = if (turn % 180 == 0) cw to ch else ch to cw
+        val out = Bitmap.createBitmap(tw / 2 * k, th / 2 * k, Bitmap.Config.ARGB_8888)
         val down = log2(seen.light() * (seen[CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST] ?: 100) / 100 / shot.light())      // 比预览少曝了几档
         about = "有效 $real 黑 ${black.toList()} 白 $white 白点 ${neutral.toList()} 噪点 $shotNoise $readNoise（报的 ${shot[CaptureResult.SENSOR_NOISE_PROFILE]?.toList()}）标定 ${facts.drop(10)} " +
-            "暗角图 ${map?.columnCount}×${map?.rowCount} ${shade.minOrNull()}～${shade.maxOrNull()} 畸变 ${shot[CaptureResult.LENS_DISTORTION]?.toList()} 曝光 ${shots.map { it.light() }} 预览 ${seen.light()}"
+            "暗角图 ${map?.columnCount}×${map?.rowCount} ${shade.minOrNull()}～${shade.maxOrNull()} 畸变 ${shot[CaptureResult.LENS_DISTORTION]?.toList()} 曝光 ${shots.map { it.light() }} 亮度 $levels 预览 ${seen.light()}"
         if (BuildConfig.TRIAL) keep(facts, map?.columnCount ?: 0, map?.rowCount ?: 0, shade, down)
-        val said = Dark.develop(at, facts.toFloatArray(), map?.columnCount ?: 0, map?.rowCount ?: 0, shade, look.w, look.h, look.rgb, down, turn, out) ?: return null
+        val said = Dark.develop(at, facts.toFloatArray(), map?.columnCount ?: 0, map?.rowCount ?: 0, shade, look.w, look.h, look.rgb, down, turn, k, out) ?: return null
         return out to said + if (odd.isEmpty()) "" else "，另有 ${odd.size} 张曝光不对没用"
     }
 
@@ -97,9 +107,6 @@ class Burst(private val lens: CameraCharacteristics, private val w: Int, private
     }
 
     fun close() = Dark.close(at)
-
-    /** 进了多少光：快门 × 感光度。 */
-    private fun CaptureResult.light() = (this[CaptureResult.SENSOR_EXPOSURE_TIME] ?: 1) * (this[CaptureResult.SENSOR_SENSITIVITY] ?: 1).toFloat()
 
     private fun good(v: Float) = if (v.isFinite()) v.coerceIn(.15f, 2f) else .5f
 

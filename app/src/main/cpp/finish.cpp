@@ -1,107 +1,129 @@
-// 收尾：去彩色噪点、去噪点、锐化。
+// 收尾：去噪点、锐化。
 #include "dark.h"
 
 namespace dark {
 
-/// 彩色噪点（线性）：颜色只在亮度相近的地方互相抹平，缩一半算，两遍，第二遍看得更远。
-void quiet(Rgb& c, float noise) {
-    const int w = c[0].w, h = c[0].h, w2 = (w + 1) / 2, h2 = (h + 1) / 2;
-    const Plane r2 = half(c[0]), g2 = half(c[1]), b2 = half(c[2]);
-    Plane y(w2, h2), u(w2, h2), v(w2, h2);
-    rows(h2, 32, [&](int a, int b) {
-        for (size_t i = size_t(a) * size_t(w2); i < size_t(b) * size_t(w2); ++i) {
-            const float l = LUM[0] * r2.v[i] + LUM[1] * g2.v[i] + LUM[2] * b2.v[i];
-            y.v[i] = std::sqrt(std::max(l, 0.f)); u.v[i] = r2.v[i] - l; v.v[i] = b2.v[i] - l;      // 开方以后，亮处暗处的噪点一样大
-        }
-    });
-    const float s = .02f + 3 * noise, k2 = .5f / (s * s);
-    for (int step = 1; step <= 2; ++step) {
-        Plane nu(w2, h2), nv(w2, h2);
-        rows(h2, 16, [&](int a, int b) {
-            auto su = zeros(w2), sv = zeros(w2), sw = zeros(w2);
-            for (int j = a; j < b; ++j) {
-                std::fill(su.begin(), su.end(), 0.f); std::fill(sv.begin(), sv.end(), 0.f); std::fill(sw.begin(), sw.end(), 0.f);
-                const float* m = y.row(j);
-                for (int dy = -2; dy <= 2; ++dy) {
-                    const int q = std::clamp(j + dy * step, 0, h2 - 1);
-                    const float *yr = y.row(q), *ur = u.row(q), *vr = v.row(q);
-                    for (int dx = -2; dx <= 2; ++dx) {
-                        const float g = std::exp(-.125f * float(dx * dx + dy * dy));
-                        const int o = dx * step, x0 = std::max(0, -o), x1 = std::min(w2, w2 - o);
-                        for (int x = x0; x < x1; ++x) {
-                            const float d = yr[x + o] - m[x], t = 1 + d * d * k2, wt = g / (t * t);
-                            su[size_t(x)] += wt * ur[x + o]; sv[size_t(x)] += wt * vr[x + o]; sw[size_t(x)] += wt;
-                        }
-                    }
+/// 一行里每个点在 Noise 的小格子图上取值（双线性）。u：这一层一个点等于原始数据的几个点。
+static void spread(const Plane& s, float u, int y, int w, std::vector<float>& o) {
+    const float fy = std::clamp((float(y) + .5f) * u / GRID - .5f, 0.f, float(s.h - 1)), ty = fy - std::floor(fy);
+    const float *p = s.row(int(fy)), *q = s.row(std::min(int(fy) + 1, s.h - 1));
+    for (int x = 0; x < w; ++x) {
+        const float fx = std::clamp((float(x) + .5f) * u / GRID - .5f, 0.f, float(s.w - 1));
+        const int i = int(fx), j = std::min(i + 1, s.w - 1);
+        const float t = fx - float(i);
+        o[size_t(x)] = lerp(lerp(p[i], p[j], t), lerp(q[i], q[j], t), ty);
+    }
+}
+
+/// 去噪点（线性）。把画面拆成由细到粗好几层，每一层里起伏比噪点大得多的是真东西，留着；和噪点差不多的就压平。
+/// 噪点有多大是照实量的算出来的，所以亮处的纹理不动，只收拾暗处。颜色的噪点看着更难受，压得更狠。
+/// 返回各处有多少把握（0..1，格子和 Noise 一样），锐化时用。
+Plane clean(Rgb& c, const Noise& n, int k) {
+    constexpr float HARD = 1.2f, TINT = 1.8f;      // 亮度、颜色各压多狠
+    constexpr size_t DEEP = 6;
+    const int w = c[0].w, h = c[0].h;
+    // 各层里还剩多少噪点，拿白噪点量出来的（tools/lab/noise.cpp）。放得越大，噪点越往粗的层里跑
+    const float f = n.tight - 1.9f;
+    const std::array<float, DEEP> part = std::array<std::array<float, DEEP>, 3>{{{.8f + .28f * f, .095f, .019f, .0047f, .0012f, .0003f}, {.63f + .33f * f, .18f, .041f, .0105f, .0026f, .00066f}, {.59f + .34f * f, .28f, .071f, .018f, .0046f, .00115f}}}[size_t(k - 2)];
+    const float floor = 2 * std::sqrt(quantile(n.b[0].v, .5f));      // 比这还暗的地方，颜色已经说不准了
+
+    /// 压第 i 层，直接改在 v 上：v 减去 low 放大的是这一层的起伏，压好以后加到 base 放大的上面。
+    /// which：0 亮度，1、2 颜色；算颜色时 bright 是这里的亮度。
+    const auto tame = [&](Plane& v, const Plane& low, const Plane& base, const Plane* bright, size_t i, size_t which) {
+        Plane e(low.w, low.h);      // 起伏有多大
+        rows(e.h, lines(6 * e.w), [&](int a, int b) {
+            auto l = zeros(v.w), d = zeros(v.w + 2);
+            for (int y = a; y < b; ++y) {
+                float* q = e.row(y);
+                for (int j = -1; j <= 1; ++j) {
+                    const int yy = std::clamp(2 * y + j, 0, v.h - 1);
+                    const float *p = v.row(yy), t = j ? .0625f : .125f;
+                    grow(low, yy, v.w, l.data());
+                    for (int x = 0; x < v.w; ++x) d[size_t(x + 1)] = (p[x] - l[size_t(x)]) * (p[x] - l[size_t(x)]);
+                    d[0] = d[1]; d[size_t(v.w + 1)] = d[size_t(v.w)];
+                    for (int x = 0; x < e.w; ++x) q[x] += t * (d[size_t(2 * x)] + 2 * d[size_t(2 * x + 1)] + d[size_t(std::min(2 * x + 2, v.w + 1))]);
                 }
-                float *pu = nu.row(j), *pv = nv.row(j);
-                for (int x = 0; x < w2; ++x) { pu[x] = su[size_t(x)] / sw[size_t(x)]; pv[x] = sv[size_t(x)] / sw[size_t(x)]; }
             }
         });
-        u = std::move(nu); v = std::move(nv);
-    }
-    constexpr float keep = .25f;   // 留一点原来的颜色细节
-    rows(h, 16, [&](int a, int b) {
-        auto ru = zeros(w2), rv = zeros(w2);
-        for (int j = a; j < b; ++j) {
-            const float fy = std::max(0.f, float(j) * .5f - .25f), ty = fy - std::floor(fy);
-            const int y0 = std::min(int(fy), h2 - 1), y1 = std::min(y0 + 1, h2 - 1);
-            for (int x = 0; x < w2; ++x) { ru[size_t(x)] = lerp(u.at(x, y0), u.at(x, y1), ty); rv[size_t(x)] = lerp(v.at(x, y0), v.at(x, y1), ty); }
-            float *r = c[0].row(j), *g = c[1].row(j), *bl = c[2].row(j);
-            for (int x = 0; x < w; ++x) {
-                const int m = x >> 1, n = std::clamp(m + (x & 1 ? 1 : -1), 0, w2 - 1);
-                const float l = LUM[0] * r[x] + LUM[1] * g[x] + LUM[2] * bl[x];
-                const float nu = lerp(.75f * ru[size_t(m)] + .25f * ru[size_t(n)], r[x] - l, keep), nv = lerp(.75f * rv[size_t(m)] + .25f * rv[size_t(n)], bl[x] - l, keep);
-                r[x] = l + nu; bl[x] = l + nv; g[x] = l - (LUM[0] * nu + LUM[2] * nv) / LUM[1];
-            }
-        }
-    });
-}
-
-/// 画面里噪点有多大：每 32×32 一块取中位数，再取偏低的那几块，免得把纹理当噪点。
-static float grain(const Plane& y) {
-    std::vector<float> all;
-    for (int j = 1; j + 32 < y.h - 1; j += 32) for (int i = 1; i + 32 < y.w - 1; i += 32) {
-        std::vector<float> d;
-        for (int q = j; q < j + 32; q += 4) for (int x = i; x < i + 32; x += 4) d.push_back(std::abs(y.at(x, q) - .25f * (y.at(x - 1, q) + y.at(x + 1, q) + y.at(x, q - 1) + y.at(x, q + 1))));
-        all.push_back(quantile(std::move(d), .5f));
-    }
-    return all.empty() ? 0 : quantile(std::move(all), .2f) * 1.326f;
-}
-
-/// 亮度去噪（5×5，只和差不多亮的点平均），再锐化。锐化不碰噪点，也不让边缘冒白边。
-void finish(Rgb& c) {
-    const int w = c[0].w, h = c[0].h;
-    Plane y(w, h), q(w, h);
-    rows(h, 32, [&](int a, int b) { for (size_t i = size_t(a) * size_t(w); i < size_t(b) * size_t(w); ++i) y.v[i] = LUM[0] * c[0].v[i] + LUM[1] * c[1].v[i] + LUM[2] * c[2].v[i]; });
-    const float n = grain(y), k2 = .5f / (4.8f * n * n + 1e-7f), mix = .55f * smooth(.001f, .006f, n);
-    rows(h, 16, [&](int a, int b) {
-        auto s = zeros(w), t = zeros(w);
-        for (int j = a; j < b; ++j) {
-            std::fill(s.begin(), s.end(), 0.f); std::fill(t.begin(), t.end(), 0.f);
-            const float* m = y.row(j);
-            for (int dy = -2; dy <= 2; ++dy) {
-                const float* r = y.row(std::clamp(j + dy, 0, h - 1));
-                for (int dx = -2; dx <= 2; ++dx) {
-                    const float g = std::exp(-float(dx * dx + dy * dy) / 4.5f);
-                    for (int x = std::max(0, -dx); x < std::min(w, w - dx); ++x) { const float d = r[x + dx] - m[x], u = 1 + d * d * k2, wt = g / (u * u); s[size_t(x)] += wt * r[x + dx]; t[size_t(x)] += wt; }
+        e = box(e, 1);
+        const float u = float(2 << i) / float(k), much = (which ? TINT : HARD) * part[i];
+        rows(v.h, lines(v.w), [&](int a, int b) {
+            auto l = zeros(v.w), o = l, m = l, na = l, nb = l;
+            for (int y = a; y < b; ++y) {
+                grow(low, y, v.w, l.data()); grow(base, y, v.w, o.data()); grow(e, y, v.w, m.data());
+                spread(n.a[which], u, y, v.w, na); spread(n.b[which], u, y, v.w, nb);
+                float* p = v.row(y);
+                const float* q = bright ? bright->row(y) : l.data();
+                for (int x = 0; x < v.w; ++x) {
+                    const auto j = size_t(x);
+                    const float t = std::max(0.f, q[x]), s = which ? 1 / (t + floor) : 1.f, full = which ? 1 + std::max(0.f, l[j]) : 1.f;      // 红的东西，红色的噪点也多
+                    const float v = na[j] * t * full + nb[j], dim = 1 + v / (v + .1f * t * t);      // 噪点快赶上亮度的地方，本来也看不见纹理，多压一点
+                    p[x] = o[j] + (p[x] - l[j]) * std::max(0.f, 1 - much * dim * v * s * s / (std::max(0.f, m[j]) + 1e-12f));
                 }
             }
-            float* o = q.row(j);
-            for (int x = 0; x < w; ++x) o[x] = lerp(m[x], s[size_t(x)] / t[size_t(x)], mix);
+        });
+    };
+
+    std::array<Plane, DEEP + 1> y, to;      // 亮度：原来的、压好的，由细到粗。最细的一层最大，直接改在 y[0] 上，省一份内存
+    y[0] = Plane(w, h);
+    rows(h, lines(w), [&](int a, int b) { for (size_t i = size_t(a) * size_t(w); i < size_t(b) * size_t(w); ++i) y[0].v[i] = LUM[0] * c[0].v[i] + LUM[1] * c[1].v[i] + LUM[2] * c[2].v[i]; });
+    for (size_t i = 1; i <= DEEP; ++i) to[i] = y[i] = shrink(y[i - 1]);
+    for (size_t i = DEEP - 1; i > 0; --i) tame(to[i], y[i + 1], to[i + 1], nullptr, i, 0);
+
+    // 颜色：缩一半算，除掉亮度再压，这样小黑点还是黑的，不会染上旁边的颜色
+    std::array<Plane, 2> tone;
+    for (size_t t = 0; t < 2; ++t) {
+        std::array<Plane, DEEP + 1> q;
+        q[1] = shrink(c[2 * t]);
+        for (size_t i = 0; i < q[1].v.size(); ++i) q[1].v[i] = (q[1].v[i] - y[1].v[i]) / (std::max(0.f, to[1].v[i]) + floor);
+        for (size_t i = 2; i <= DEEP; ++i) q[i] = shrink(q[i - 1]);
+        tone[t] = q[DEEP];
+        for (size_t i = DEEP - 1; i > 0; --i) { Plane v = q[i]; tame(v, q[i + 1], tone[t], &to[i], i, t + 1); tone[t] = std::move(v); }
+    }
+
+    tame(y[0], y[1], to[1], nullptr, 0, 0);
+    rows(h, 16, [&](int a, int b) {
+        auto u = zeros(w), v = zeros(w);
+        for (int j = a; j < b; ++j) {
+            grow(tone[0], j, w, u.data()); grow(tone[1], j, w, v.data());
+            float *r = c[0].row(j), *g = c[1].row(j), *l = c[2].row(j);
+            const float* q = y[0].row(j);
+            for (int x = 0; x < w; ++x) {
+                const float e = std::max(0.f, q[x]), s = e + floor, du = u[size_t(x)] * s, dv = v[size_t(x)] * s;
+                r[x] = std::max(0.f, e + du); l[x] = std::max(0.f, e + dv); g[x] = std::max(0.f, e - (LUM[0] * du + LUM[2] * dv) / LUM[1]);
+            }
         }
     });
-    const Plane f = blur(q);
-    const float amount = .7f, core = 2.2f * n * n + 1e-8f;
+
+    // 亮度比噪点大多少倍，就有多少把握
+    Plane sure = n.a[0];
+    for (int j = 0; j < sure.h; ++j) for (int i = 0; i < sure.w; ++i) {
+        const float l = std::max(1e-6f, to[5].at(std::min((2 * i + 1) * to[5].w / (2 * sure.w), to[5].w - 1), std::min((2 * j + 1) * to[5].h / (2 * sure.h), to[5].h - 1)));
+        sure.at(i, j) = 1 / (1 + 60 * part[0] * (n.a[0].at(i, j) * l + n.b[0].at(i, j)) / (l * l));
+    }
+    return sure;
+}
+
+/// 锐化。sure 是各处有多少把握（噪点多的地方就不锐化），不碰细小的颗粒，也不让边缘冒白边。
+void finish(Rgb& c, const Plane& sure, int k) {
+    const int w = c[0].w, h = c[0].h;
+    const float much = .8f * float(k) - .75f;      // 和理想的相机比出来的：放得越大，要补得越多
+    Plane y(w, h);
+    rows(h, lines(w), [&](int a, int b) { for (size_t i = size_t(a) * size_t(w); i < size_t(b) * size_t(w); ++i) y.v[i] = LUM[0] * c[0].v[i] + LUM[1] * c[1].v[i] + LUM[2] * c[2].v[i]; });
     rows(h, 16, [&](int a, int b) {
+        auto t = zeros(w), v = t;
         for (int j = a; j < b; ++j) {
-            const float *p = q.row(j), *u = q.row(std::max(j - 1, 0)), *d = q.row(std::min(j + 1, h - 1)), *l = f.row(j), *o = y.row(j);
-            float *r = c[0].row(j), *g = c[1].row(j), *bl = c[2].row(j);
-            for (int x = 1; x < w - 1; ++x) {
-                const float e = p[x] - l[x], s = e * e * e / (e * e + core);
-                const float lo = std::min({p[x - 1], p[x], p[x + 1], u[x], d[x]}), hi = std::max({p[x - 1], p[x], p[x + 1], u[x], d[x]}), m = .012f + .12f * (hi - lo);
-                const float t = std::clamp(p[x] + amount * s, lo - m, hi + m) - o[x];
-                r[x] = std::clamp(r[x] + t, 0.f, 1.f); g[x] = std::clamp(g[x] + t, 0.f, 1.f); bl[x] = std::clamp(bl[x] + t, 0.f, 1.f);
+            spread(sure, 2 / float(k), j, w, t);
+            const auto at = [&](int i) { return y.row(std::clamp(j + i, 0, h - 1)); };
+            const float *p = at(0), *u = at(-1), *d = at(1), *uu = at(-2), *dd = at(2);
+            for (int x = 0; x < w; ++x) v[size_t(x)] = .375f * p[x] + .25f * (u[x] + d[x]) + .0625f * (uu[x] + dd[x]);
+            float *r = c[0].row(j), *g = c[1].row(j), *l = c[2].row(j);
+            for (int x = 2; x < w - 2; ++x) {
+                const float* q = v.data() + x;
+                const float e = p[x] - (.375f * q[0] + .25f * (q[-1] + q[1]) + .0625f * (q[-2] + q[2])), s = e * e * e / (e * e + 1.2e-5f);
+                const float lo = std::min({p[x - 1], p[x], p[x + 1], u[x], d[x]}), hi = std::max({p[x - 1], p[x], p[x + 1], u[x], d[x]}), gap = hi - lo, m = .012f + std::min(.6f * gap, .06f + .12f * gap);      // 细小的纹理放开了补，很硬的边只补一点，免得镶黑边、白边
+                const float o = std::clamp(p[x] + much * t[size_t(x)] * s, lo - m, hi + m) - p[x];
+                r[x] = std::clamp(r[x] + o, 0.f, 1.f); g[x] = std::clamp(g[x] + o, 0.f, 1.f); l[x] = std::clamp(l[x] + o, 0.f, 1.f);
             }
         }
     });

@@ -61,6 +61,42 @@ Plane half(const Plane& s) {
     return o;
 }
 
+void grow(const Plane& s, int y, int w, float* o) {
+    const float *p = s.row(std::min(y / 2, s.h - 1)), *q = s.row(std::min((y + 1) / 2, s.h - 1));
+    const int in = std::min(w, 2 * s.w - 2);
+    for (int x = 0; x < in; ++x) o[x] = .25f * (p[x / 2] + p[(x + 1) / 2] + q[x / 2] + q[(x + 1) / 2]);
+    for (int x = in; x < w; ++x) o[x] = .5f * (p[s.w - 1] + q[s.w - 1]);
+}
+
+Plane grow(const Plane& s, int w, int h) {
+    Plane o(w, h);
+    rows(h, lines(w), [&](int a, int b) { for (int y = a; y < b; ++y) grow(s, y, w, o.row(y)); });
+    return o;
+}
+
+Plane shrink(const Plane& s) {
+    const int w = (s.w + 1) / 2, h = (s.h + 1) / 2;
+    Plane t(w, s.h), o(w, h);
+    rows(s.h, lines(s.w), [&](int a, int b) {
+        for (int y = a; y < b; ++y) {
+            const float* i = s.row(y);
+            float* q = t.row(y);
+            const auto at = [&](int x) { return i[std::clamp(x, 0, s.w - 1)]; };
+            for (int x = 0; x < w; ++x) if (x == 1 && w > 3) x = w - 2; else q[x] = .375f * at(2 * x) + .25f * (at(2 * x - 1) + at(2 * x + 1)) + .0625f * (at(2 * x - 2) + at(2 * x + 2));
+            for (int x = 1; x < w - 1; ++x) q[x] = .375f * i[2 * x] + .25f * (i[2 * x - 1] + i[2 * x + 1]) + .0625f * (i[2 * x - 2] + i[2 * x + 2]);
+        }
+    });
+    rows(h, lines(2 * w), [&](int a, int b) {
+        for (int y = a; y < b; ++y) {
+            const auto r = [&](int k) { return t.row(std::clamp(2 * y + k, 0, s.h - 1)); };
+            const float *m = r(0), *u = r(-1), *d = r(1), *uu = r(-2), *dd = r(2);
+            float* q = o.row(y);
+            for (int x = 0; x < w; ++x) q[x] = .375f * m[x] + .25f * (u[x] + d[x]) + .0625f * (uu[x] + dd[x]);
+        }
+    });
+    return o;
+}
+
 float quantile(std::vector<float> v, float p) {
     const auto i = v.begin() + std::ptrdiff_t(p * float(v.size() - 1));
     std::nth_element(v.begin(), i, v.end());

@@ -87,6 +87,8 @@ fun Shoot(studio: Studio, onDiagnose: () -> Unit, onReview: (Compare) -> Unit, o
             if (help == Help.OFF) {
                 RoundButton(if (studio.flash) R.drawable.ic_flash_on else R.drawable.ic_flash_off, "闪光灯", if (studio.flash) C.amber else C.text, angle, studio::toggleFlash)
                 Spacer(Modifier.weight(1f))
+                Chip("实况", studio.live, onClick = studio::toggleLive)
+                Spacer(Modifier.width(8.dp))
                 Chip("教练", studio.coaching, onClick = studio::toggleCoach)
                 Spacer(Modifier.width(8.dp))
                 Chip("请人帮拍", false, R.drawable.ic_help) { who = Who(turned = studio.turned); studio.helpStart() }
@@ -134,7 +136,7 @@ fun Shoot(studio: Studio, onDiagnose: () -> Unit, onReview: (Compare) -> Unit, o
                 if (busy) CircularProgressIndicator(Modifier.size(26.dp), C.amber, 3.dp)
             }
             val ready by remember { derivedStateOf { if (studio.help == Help.GO) { studio.beat; studio.relay?.stage == Relay.Stage.READY } else studio.coaching && studio.cue.phase == Phase.READY } }
-            Shutter(ready, studio.shooting, studio::shoot)
+            Shutter(ready, studio.shooting || studio.full, studio::shoot)
             if (help == Help.OFF) Side("旧照诊断", angle, onDiagnose) { Glyph(R.drawable.ic_diagnose, 26.dp) } else Spacer(Modifier.width(72.dp))
         }
     }

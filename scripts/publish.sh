@@ -10,7 +10,7 @@ RUN=$(grep -oP '(?<=run=)\d+' "$OUT/version.txt")
 apksigner sign --ks signing/huipai.jks --ks-key-alias huipai --ks-pass file:signing/pass.txt --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --out "$OUT/huipai.apk" "$OUT/huipai-unsigned.apk" 2> >(grep -v Picked >&2)
 apksigner verify --print-certs "$OUT/huipai.apk" 2>/dev/null | grep "DN: CN=Huipai" || { echo "签名不对"; exit 1; }
 aapt dump badging "$OUT/huipai.apk" | grep -E "^package|native-code|uses-permission"
-if aapt dump badging "$OUT/huipai.apk" | grep "uses-permission" | grep -v -e "android.permission.CAMERA'" -e "android.permission.VIBRATE'" -e "app.huipai.DYNAMIC"; then echo "多出了权限，不发"; exit 1; fi
+if aapt dump badging "$OUT/huipai.apk" | grep "uses-permission" | grep -v -e "android.permission.CAMERA'" -e "android.permission.RECORD_AUDIO'" -e "android.permission.VIBRATE'" -e "app.huipai.DYNAMIC"; then echo "多出了权限，不发"; exit 1; fi
 D="$OUT/d"; mkdir "$D"; cp "$OUT/huipai.apk" "$D/"
 printf '{"version":"0.1.%s","size":%s,"sha256":"%s","notes":"%s"}\n' "$RUN" "$(stat -c %s "$D/huipai.apk")" "$(sha256sum "$D/huipai.apk" | cut -d' ' -f1)" "${1:-}" > "$D/version.json"
 cd "$D"; git init -q -b download; git config user.name Claude; git config user.email noreply@anthropic.com

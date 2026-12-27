@@ -16,6 +16,8 @@ import android.provider.MediaStore
 import app.huipai.brain.Box
 import app.huipai.brain.Models
 import app.huipai.brain.Repair
+import java.io.File
+import java.io.FileInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -34,43 +36,70 @@ class Fixed(val photo: Bitmap, val view: Bitmap, val did: Map<Fix, String>, val 
 
 /** 读照片、存照片。存的都是新文件，从不改动原图；照片里不写位置。 */
 object Photos {
-    private const val SIDE = 4096
+    private const val SIDE = 6144
     private const val LIT = "Huipai"
 
     private fun stamp(p: String) = SimpleDateFormat(p, Locale.US).format(Date())
 
-    /** 在相册里新建一张空的，等着往里写。 */
-    fun create(c: Context): Uri = c.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "会拍_" + stamp("yyyyMMdd_HHmmss"))
-        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-        put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/会拍")
-    })!!
+    /**
+     * 存进相册。有 [film] 就是实况：视频跟在照片后面，照片是视频里的第 [at] 微秒。
+     * 整个写好了才让相册看见：有的相册只在刚看到的时候认一次是不是实况。名字也照着起，有的老相册看名字才认。
+     */
+    fun save(c: Context, jpeg: ByteArray, film: ByteArray? = null, at: Long = 0): Uri {
+        val uri = c.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, stamp("yyyyMMdd_HHmmss").let { if (film != null) "MVIMG_${it}_会拍MP" else "会拍_$it" })
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/会拍")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        })!!
+        c.contentResolver.openOutputStream(uri)!!.buffered().use { if (film == null) it.write(jpeg) else Pack.write(jpeg, film, max(0, at), it) }
+        c.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+        return uri
+    }
 
-    fun write(c: Context, uri: Uri, jpeg: ByteArray) = c.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(jpeg) }
+    /** 还在合成的照片先在这里留个底。合成到一半 App 被关掉了，下次打开时补存进相册。 */
+    private fun spares(c: Context) = File(c.filesDir, "spare").apply { mkdirs() }
+
+    fun spare(c: Context, jpeg: ByteArray) = File(spares(c), "${System.nanoTime()}.jpg").apply { writeBytes(jpeg) }
+
+    fun rescue(c: Context) = spares(c).listFiles()!!.forEach { save(c, it.readBytes()); it.delete() }
+
+    /** 实况的那段视频在文件里从哪里到哪里；不是实况就是 null。 */
+    fun film(c: Context, uri: Uri): LongRange? = c.contentResolver.openFileDescriptor(uri, "r")!!.use { f ->
+        val head = ByteArray(1 shl 18)
+        val n = Pack.video(head, FileInputStream(f.fileDescriptor).read(head))
+        (f.statSize - n until f.statSize).takeIf { n > 0 }
+    }
+
+    fun film(c: Context, p: Piece) = temp(c) { p.mp4(it); it.readBytes() }
+
+    private inline fun <T> temp(c: Context, f: (File) -> T): T {
+        val t = File.createTempFile("huipai", null, c.cacheDir)
+        return try { f(t) } finally { t.delete() }
+    }
 
     /** 这张的光线是不是已经调过了（会拍自己合成的，或者改好过的）。调过就别再调一遍。 */
     fun lit(c: Context, uri: Uri) = c.contentResolver.openInputStream(uri)!!.use { ExifInterface(it).getAttribute(ExifInterface.TAG_SOFTWARE) == LIT }
 
     /** @param lit 光线调过没有，记在照片信息里 @param shot 拍摄参数，也写进照片信息里 */
-    fun write(c: Context, uri: Uri, photo: Bitmap, lit: Boolean, shot: CaptureResult? = null) {
-        c.contentResolver.openOutputStream(uri, "wt")!!.use { photo.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-        c.contentResolver.openFileDescriptor(uri, "rw")!!.use { f ->
-            ExifInterface(f.fileDescriptor).apply {
-                val now = stamp("yyyy:MM:dd HH:mm:ss")
-                setAttribute(ExifInterface.TAG_DATETIME, now)
-                setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, now)
-                if (lit) setAttribute(ExifInterface.TAG_SOFTWARE, LIT)
-                if (shot != null) {
-                    setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
-                    setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
-                    shot[CaptureResult.SENSOR_EXPOSURE_TIME]?.let { setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (it / 1e9).toString()) }
-                    shot[CaptureResult.SENSOR_SENSITIVITY]?.let { setAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS, it.toString()) }
-                    shot[CaptureResult.LENS_APERTURE]?.let { setAttribute(ExifInterface.TAG_F_NUMBER, it.toString()) }
-                    shot[CaptureResult.LENS_FOCAL_LENGTH]?.let { setAttribute(ExifInterface.TAG_FOCAL_LENGTH, "${(it * 1000).roundToInt()}/1000") }
-                }
-                saveAttributes()
+    fun jpeg(c: Context, photo: Bitmap, lit: Boolean, shot: CaptureResult? = null) = temp(c) { f ->
+        f.outputStream().use { photo.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        ExifInterface(f).apply {
+            val now = stamp("yyyy:MM:dd HH:mm:ss")
+            setAttribute(ExifInterface.TAG_DATETIME, now)
+            setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, now)
+            if (lit) setAttribute(ExifInterface.TAG_SOFTWARE, LIT)
+            if (shot != null) {
+                setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+                setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
+                shot[CaptureResult.SENSOR_EXPOSURE_TIME]?.let { setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (it / 1e9).toString()) }
+                shot[CaptureResult.SENSOR_SENSITIVITY]?.let { setAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS, it.toString()) }
+                shot[CaptureResult.LENS_APERTURE]?.let { setAttribute(ExifInterface.TAG_F_NUMBER, it.toString()) }
+                shot[CaptureResult.LENS_FOCAL_LENGTH]?.let { setAttribute(ExifInterface.TAG_FOCAL_LENGTH, "${(it * 1000).roundToInt()}/1000") }
             }
+            saveAttributes()
         }
+        f.readBytes()
     }
 
     /** 读一张照片（已经按拍摄方向摆正），长边不超过 [side]。 */

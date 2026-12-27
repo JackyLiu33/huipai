@@ -6,24 +6,6 @@
 
 namespace dark {
 
-static Plane grow(const Plane& s, int w, int h) {
-    Plane o(w, h);
-    rows(h, lines(w), [&](int a, int b) {
-        for (int y = a; y < b; ++y) {
-            const float *p = s.row(std::min(y / 2, s.h - 1)), *q = s.row(std::min((y + 1) / 2, s.h - 1));
-            float* r = o.row(y);
-            for (int x = 0; x < w; ++x) { const int i = std::min(x / 2, s.w - 1), j = std::min((x + 1) / 2, s.w - 1); r[x] = .25f * (p[i] + p[j] + q[i] + q[j]); }
-        }
-    });
-    return o;
-}
-static Plane shrink(const Plane& s) {
-    const Plane b = blur(s);
-    Plane o((s.w + 1) / 2, (s.h + 1) / 2);
-    for (int y = 0; y < o.h; ++y) for (int x = 0; x < o.w; ++x) o.at(x, y) = b.at(2 * x, 2 * y);
-    return o;
-}
-
 Plane fuse(const Plane& y, float down, float up) {
     // 几种曝光，相邻的最多差 1.3 档，差太多融合出来会发灰
     std::vector<float> ev;

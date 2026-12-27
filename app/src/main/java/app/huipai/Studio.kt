@@ -47,10 +47,9 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
     private val vibrator = act.getSystemService(VibratorManager::class.java).defaultVibrator
     private val motion = Motion(act)
 
-    /** 跟踪（每一帧）、动脑子（一两秒一次）、洗照片各用一个线程，互不耽误。 */
+    /** 跟踪（每一帧）、动脑子（一两秒一次）、洗照片（darkroom）各用一个线程，互不耽误。 */
     private val eyes = Executors.newSingleThreadExecutor()
     private val brain = Executors.newSingleThreadExecutor()
-    private val darkroom = Executors.newSingleThreadExecutor()
     private lateinit var models: Models
     private lateinit var composer: Composer
 
@@ -72,6 +71,11 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
     var coaching by mutableStateOf(prefs.getBoolean("coach", true))
         private set
     var flash by mutableStateOf(false)
+        private set
+    /** 实况开着没有，能不能录声音。 */
+    var live by mutableStateOf(prefs.getBoolean("live", true))
+        private set
+    var hears by mutableStateOf(false)
         private set
     var shooting by mutableStateOf(false)
         private set
@@ -103,6 +107,8 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
     var beat by mutableLongStateOf(0L)
         private set
 
+    /** 说过一次“拍不了实况”了。 */
+    private var told = false
     @Volatile private var zoomNow = 1f
     private var focal = .66f
     private var pose: FloatArray? = null
@@ -119,27 +125,57 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
             models = Models { name -> act.assets.open(name).use { it.readBytes() } }
             composer = Composer(models)
         }
+        darkroom.execute { reading { Photos.rescue(act) } }
         if (allowed) open()
         act.lifecycle.addObserver(this)
     }
 
+    /** 是不是停在取景界面：切出去了、盖着别的页面都不算。不是的时候相机和麦克风都关着，音量键也不当快门。 */
+    var watching = false
+        private set
+    private var front = false
+    private var covered = false
+
     override fun onResume(owner: LifecycleOwner) {
-        motion.start()
-        eyes.execute { coach.reset() }
-        if (allowed) cam.start()
+        front = true
+        // 每次回来都重新看一眼：人可能刚去设置里改过
+        hears = act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        watch()
     }
 
     override fun onPause(owner: LifecycleOwner) {
-        motion.stop()
-        if (allowed) cam.stop()
+        front = false
+        watch()
     }
 
-    fun granted(ok: Boolean) {
-        if (ok && !allowed) {
-            open()
+    /** 取景界面被别的页面盖住了没有。 */
+    fun cover(on: Boolean) {
+        covered = on
+        watch()
+    }
+
+    private fun watch() {
+        val now = allowed && front && !covered
+        if (now == watching) return
+        watching = now
+        if (now) {
+            eyes.execute { coach.reset() }
+            motion.start()
+            cam.live(live, hears)
             cam.start()
+        } else {
+            motion.stop()
+            cam.stop()
         }
+    }
+
+    /** 要不要问麦克风权限：开着实况、还没问过。只问一次。 */
+    fun asksMic() = live && !hears && !prefs.getBoolean("mic", false).also { prefs.edit().putBoolean("mic", true).apply() }
+
+    fun granted(ok: Boolean) {
+        if (ok && !allowed) open()
         allowed = ok
+        watch()
     }
 
     private fun open() {
@@ -208,6 +244,12 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         cam.light(flash)
     }
 
+    fun toggleLive() {
+        live = !live
+        prefs.edit().putBoolean("live", live).apply()
+        cam.live(live, hears)
+    }
+
     fun lens(z: Float) {
         eyes.execute { coach.zoomed(SystemClock.elapsedRealtime()) }
         glide(z)
@@ -240,8 +282,11 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         }
     }
 
+    /** 排着队的太多了，等一等再拍：每一组原始数据要占两百多兆内存。 */
+    val full get() = developing > 2
+
     fun shoot() {
-        if (shooting || developing > 1) return
+        if (shooting || full) return
         shooting = true
         clicks++
         val plan = coach.plan?.takeIf { coaching && help == Help.OFF && coach.phase == Phase.READY && it.advice.frame != Box.FULL }
@@ -251,7 +296,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         cam.shoot(motion.hold.speed < 2, turned) { take ->
             act.runOnUiThread { shooting = false; developing++ }
             darkroom.execute {
-                val uri = take?.let(::develop)
+                val uri = take?.let { reading { develop(it) } }
                 brain.execute {
                     val c = uri?.let {
                         val shot = Photos.load(act, it, 1600)
@@ -266,52 +311,55 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         }
     }
 
-    /** 洗一张照片：手机自己洗的那张先存上保底，合成好了再换成合成的。两样都没有就是 null。 */
+    /** 洗一张照片，存进相册：等合成好、实况也录完。合成不了就用手机自己洗的那张。一张都没有就是 null。 */
     private fun develop(t: Take): Uri? {
-        val uri = Photos.create(act)
-        t.jpeg?.let { Photos.write(act, uri, it) }
+        val spare = t.jpeg?.let { reading { Photos.spare(act, it) } }
         val e = t.shots.lastOrNull() ?: t.seen
         val facts = "%.1f 倍，1/%d 秒，感光度 %d".format(zoomNow, (1e9 / (e[CaptureResult.SENSOR_EXPOSURE_TIME] ?: 1)).roundToInt(), e[CaptureResult.SENSOR_SENSITIVITY] ?: 0)
         var how = "手机自己洗的单张"
-        var ok = t.jpeg != null
+        var photo = t.jpeg
         if (t.burst != null) {
             // 每种手机报的数据都不一样，合成万一出错，留着保底的那张，把原因记下来
             val made = try { t.burst.develop(t.shots, t.seen) } catch (x: RuntimeException) { how += "（合成出错：$x）"; null }
             t.burst.close()
             if (made != null) {
-                Photos.write(act, uri, made.first, true, t.seen)
+                photo = Photos.jpeg(act, made.first, true, t.seen)
                 how = "${made.second}，${made.first.width}×${made.first.height}"
-                ok = true
             } else if (how.endsWith("单张")) how += "（合成的和预览对不上，没用）"
         }
+        val piece = t.live?.join()
+        val film = try { piece?.let { Photos.film(act, it) } } catch (x: IOException) { how += "（实况出错：$x）"; null } catch (x: RuntimeException) { how += "（实况出错：$x）"; null }
+        if (film != null) how += "，实况 %.1f 秒 %d 帧".format(piece!!.length / 1e6, piece.count) else if (t.live != null) how += "，没录到实况"
+        val uri = photo?.let { Photos.save(act, it, film, t.time - (piece?.start ?: 0)) }
+        spare?.delete()
         Log.i("Huipai", "photo $facts $how")
         val more = cam.about + "\n" + t.burst?.about.orEmpty()
         if (BuildConfig.TRIAL) Log.i("Huipai", more)
-        act.runOnUiThread { report = "$facts，$how"; details = more }
-        if (!ok) act.contentResolver.delete(uri, null, null)
-        return uri.takeIf { ok }
+        act.runOnUiThread {
+            report = "$facts，$how"
+            details = more
+            if (cam.refuses && !told) { told = true; Toast.makeText(act, "这台手机不让一边拍照一边录像，拍不了实况", Toast.LENGTH_LONG).show() }
+        }
+        return uri
     }
 
-    /** 诊断一张旧照片。别的 App 分享来的照片可能不让读、或者是坏的，那就给 null。 */
+    /** 诊断一张旧照片。读不了就给 null。 */
     fun judge(uri: Uri, done: (Compare?) -> Unit) = brain.execute {
-        val c = try {
-            composer.judge(uri, Photos.load(act, uri, 1600))
-        } catch (e: IOException) {
-            null
-        } catch (e: SecurityException) {
-            null
-        }
+        val c = reading { composer.judge(uri, Photos.load(act, uri, 1600)) }
         act.runOnUiThread { done(c) }
     }
 
-    /** 一键改好。[off] 是人关掉的几样。改好的先看，点了保存才存。 */
-    fun fix(c: Compare, off: Set<Fix>, done: (Fixed) -> Unit) = brain.execute {
-        val f = Photos.fix(Photos.load(act, c.uri), composer.plan(c.photo, Fix.LEVEL !in off), off, Photos.lit(act, c.uri), models)
+    /** 一键改好。[off] 是人关掉的几样。改好的先看，点了保存才存。读不了就给 null。 */
+    fun fix(c: Compare, off: Set<Fix>, done: (Fixed?) -> Unit) = brain.execute {
+        val f = reading { Photos.fix(Photos.load(act, c.uri), composer.plan(c.photo, Fix.LEVEL !in off), off, Photos.lit(act, c.uri), models) }
         act.runOnUiThread { done(f) }
     }
 
+    /** 照片可能已经删了、是坏的，或者别的 App 分享来的不让读；存的时候，手机可能满了。 */
+    private inline fun <T> reading(f: () -> T): T? = try { f() } catch (e: IOException) { null } catch (e: SecurityException) { null }
+
     fun save(f: Fixed, done: () -> Unit) = darkroom.execute {
-        Photos.write(act, Photos.create(act), f.photo, f.lit)
+        Photos.save(act, Photos.jpeg(act, f.photo, f.lit))
         act.runOnUiThread { done() }
     }
 
@@ -332,4 +380,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         relay = null
         eyes.execute { coach.reset() }
     }
+
+    /** 洗照片的线程整个 App 共用一个：界面重开了，也先把上一个界面没洗完的洗完。 */
+    private companion object { val darkroom = Executors.newSingleThreadExecutor() }
 }

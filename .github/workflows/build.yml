@@ -22,7 +22,7 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7
 
@@ -51,7 +51,7 @@ jobs:
           for i in $(seq 1 400); do [ -f /tmp/sdk.done ] && break; sleep 1; done; tail -2 /tmp/sdk.log
 
       - name: Trial on emulator
-        timeout-minutes: 20
+        timeout-minutes: 30
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -69,12 +69,12 @@ jobs:
           rm -rf app/build/outputs
           ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee -a /tmp/build.log
 
-      # 正式包里只许有相机和震动两个权限（外加系统库自己的一个内部权限）。多出任何一个，尤其是联网，就不发布
+      # 正式包里只许有相机、麦克风（实况的声音）、震动三个权限（外加系统库自己的一个内部权限）。多出任何一个，尤其是联网，就不发布
       - name: Check permissions
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"/aapt2 dump permissions "$APK" | tee /tmp/perms.txt
-          EXTRA=$(grep "uses-permission" /tmp/perms.txt | grep -v -e "'android.permission.CAMERA'" -e "'android.permission.VIBRATE'" -e "'app.huipai.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'" || true)
+          EXTRA=$(grep "uses-permission" /tmp/perms.txt | grep -v -e "'android.permission.CAMERA'" -e "'android.permission.RECORD_AUDIO'" -e "'android.permission.VIBRATE'" -e "'app.huipai.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'" || true)
           if [ -n "$EXTRA" ]; then echo "安装包里多出了权限：$EXTRA" | tee -a /tmp/perms.txt; exit 1; fi
           ls -l "$APK" | tee -a /tmp/perms.txt
 

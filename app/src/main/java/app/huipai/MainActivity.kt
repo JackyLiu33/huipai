@@ -37,10 +37,10 @@ class MainActivity : ComponentActivity() {
 
     private fun sharedPhoto(i: Intent) = if (i.action == Intent.ACTION_SEND) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else null
 
-    /** 音量键也能拍。 */
+    /** 取景时音量键也能拍；看实况的时候，音量键还是调音量。 */
     override fun onKeyDown(code: Int, e: KeyEvent): Boolean {
-        if (code != KeyEvent.KEYCODE_VOLUME_DOWN && code != KeyEvent.KEYCODE_VOLUME_UP) return super.onKeyDown(code, e)
-        if (e.repeatCount == 0 && studio.allowed) studio.shoot()
+        if (!studio.watching || code != KeyEvent.KEYCODE_VOLUME_DOWN && code != KeyEvent.KEYCODE_VOLUME_UP) return super.onKeyDown(code, e)
+        if (e.repeatCount == 0) studio.shoot()
         return true
     }
 }

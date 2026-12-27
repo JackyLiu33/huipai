@@ -37,11 +37,11 @@ JNIEXPORT void JNICALL Java_app_huipai_Dark_add(JNIEnv* e, jobject, jlong at, jo
 
 JNIEXPORT void JNICALL Java_app_huipai_Dark_drop(JNIEnv*, jobject, jlong at, jint which) { reinterpret_cast<Burst*>(at)->drop(which); }
 
-JNIEXPORT jint JNICALL Java_app_huipai_Dark_scale(JNIEnv*, jobject, jlong at) { return reinterpret_cast<Burst*>(at)->scale(); }
+JNIEXPORT jint JNICALL Java_app_huipai_Dark_scale(JNIEnv*, jobject, jlong at, jfloat noise) { return reinterpret_cast<Burst*>(at)->scale(noise); }
 
 /// @param facts 黑电平×4、白电平、白点×3、噪点×2、颜色标定 9×4、两个光源
 /// @return 一句说明；洗出来和预览不像同一个画面就是 null
-JNIEXPORT jstring JNICALL Java_app_huipai_Dark_develop(JNIEnv* e, jobject, jlong at, jfloatArray facts, jint sc, jint sr, jfloatArray shade, jint pw, jint ph, jfloatArray preview, jfloat down, jint turn, jobject bitmap) {
+JNIEXPORT jstring JNICALL Java_app_huipai_Dark_develop(JNIEnv* e, jobject, jlong at, jfloatArray facts, jint sc, jint sr, jfloatArray shade, jint pw, jint ph, jfloatArray preview, jfloat down, jint turn, jint k, jobject bitmap) {
     Burst& b = *reinterpret_cast<Burst*>(at);
     Sensor& s = b.sensor;
     const std::vector<float> f = floats(e, facts), q = floats(e, preview);
@@ -53,10 +53,10 @@ JNIEXPORT jstring JNICALL Java_app_huipai_Dark_develop(JNIEnv* e, jobject, jlong
     for (size_t i = 0; i + 2 < q.size(); i += 3) v.px.push_back({q[i], q[i + 1], q[i + 2]});
     const int n = b.size();
     Pixels o(e, bitmap);
-    const Report r = b.develop(v, down, turn, o.p, int(o.i.stride));
+    const Report r = b.develop(v, down, turn, k, o.p, int(o.i.stride));
     if (r.like < .6f) return nullptr;
-    char t[200];
-    std::snprintf(t, sizeof t, "%d 张合成 %d 张，手移 %.0f，提亮 %.1f 档，颜色修正 %.2f，像预览 %.2f，用时 %d+%d+%d+%d+%d", n, r.used, double(r.moved), double(r.gain), double(r.fit), double(r.like), r.ms[0], r.ms[1], r.ms[2], r.ms[3], r.ms[4]);
+    char t[240];
+    std::snprintf(t, sizeof t, "%d 张合成 %d 张，手移 %.0f，噪点 %.1e %.1e，提亮 %.1f 档，颜色修正 %.2f，像预览 %.2f，用时 %d+%d+%d+%d+%d", n, r.used, double(r.moved), double(r.shot), double(r.read), double(r.gain), double(r.fit), double(r.like), r.ms[0], r.ms[1], r.ms[2], r.ms[3], r.ms[4]);
     return e->NewStringUTF(t);
 }
 

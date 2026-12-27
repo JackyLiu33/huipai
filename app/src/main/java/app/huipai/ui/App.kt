@@ -3,6 +3,7 @@ package app.huipai.ui
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -73,6 +74,11 @@ fun App(studio: Studio, shared: Uri?, taken: () -> Unit) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) diagnose(it) }
     val choose = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
     LaunchedEffect(shared) { if (shared != null) { diagnose(shared); taken() } }
+    // 实况要录声音，第一次用的时候问一次；不给也行，那就没有声音
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val covered = reviewing || more || busy
+    LaunchedEffect(covered) { studio.cover(covered) }
+    LaunchedEffect(studio.allowed, studio.live) { if (studio.allowed && studio.asksMic()) mic.launch(Manifest.permission.RECORD_AUDIO) }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (studio.allowed) Shoot(studio, choose, open) { more = true } else Welcome(studio)
@@ -109,11 +115,14 @@ private fun Welcome(studio: Studio) {
         BigButton(if (refused) "去打开相机权限" else "开始", Modifier.padding(bottom = 20.dp)) {
             if (refused) {
                 refused = false
-                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                context.settings()
             } else ask.launch(Manifest.permission.CAMERA)
         }
     }
 }
+
+/** 打开系统里这个 App 的那一页，权限在那里改。 */
+private fun Context.settings() = startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
 /** 演示：圆点滑进圆环，变绿。 */
 @Composable
@@ -147,10 +156,11 @@ private fun More(open: Boolean, studio: Studio, close: () -> Unit) {
                 Arrangement.spacedBy(2.dp),
             ) {
                 T("会拍 ${BuildConfig.VERSION_NAME}", 20, bold = true)
-                Line(R.drawable.ic_lock, C.green, "照片只留在这台手机上", "没有联网权限，照片里也不写拍摄位置")
+                Line(R.drawable.ic_lock, C.green, "照片只留在这台手机上", "没有联网权限，照片里也不写拍摄位置" + if (studio.live && studio.hears) "。取景时会用麦克风录实况的声音，没按快门的马上就丢掉" else "")
+                if (studio.live && !studio.hears) Line(R.drawable.ic_alert, C.amber, "实况现在没有声音", "点这里打开：Permissions → Microphone → Allow only while using the app") { context.settings() }
                 val told = "会拍 ${BuildConfig.VERSION_NAME}，${if (studio.allowed) studio.cam.way else "相机没打开"}，${studio.report}\n${studio.details}"
                 Line(R.drawable.ic_copy, C.text, "照片不对劲？点这里复制拍摄信息", studio.report) { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("拍摄信息", told)); Toast.makeText(context, "复制好了，发给帮你做这个 App 的人", Toast.LENGTH_LONG).show() }
-                Line(R.drawable.ic_heart, C.amber, "用到的开源成果", "连拍合成 Luma、构图打分 AlignAI Studio、抹掉路人 MI-GAN（MIT）；认人 RTMO 和 RTMDet、认东西 D-FINE、找主角 U²-Net（Apache 2.0）；图标 Material Symbols")
+                Line(R.drawable.ic_heart, C.amber, "用到的开源成果", "连拍合成 Luma、构图打分 AlignAI Studio、抹掉路人 MI-GAN（MIT）；认人 RTMO 和 RTMDet、认东西 D-FINE、找主角 U²-Net（Apache 2.0）；实况 Grafika（Apache 2.0）、MotionSaver（MIT）；图标 Material Symbols")
                 BigButton("下载最新版", Modifier.padding(top = 12.dp)) {
                     close()
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DOWNLOAD)))
