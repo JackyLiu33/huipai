@@ -236,7 +236,7 @@ object Photos {
             }
         }
         val patched = if (Fix.FACE in off) emptyList() else faces.take(6).map { models.retouch(p, it, far, moles, mirrored) }
-        if (patched.isNotEmpty()) did[Fix.FACE] = "去了痘，肤色匀了一点，" + patched.sumOf { it.marks.count(Mark::kept) }.let { if (it > 0) "留着 $it 颗痣" else "毛孔和纹路没动" }
+        if (patched.isNotEmpty()) did[Fix.FACE] = (if (patched.any { f -> f.marks.any { !it.kept } }) "去了痘，" else "") + "肤色匀了一点，" + patched.sumOf { it.marks.count(Mark::kept) }.let { if (it > 0) "留着 $it 颗痣" else "毛孔和纹路没动" }
         if (Fix.COLOR !in off) {
             val l = look ?: Look.of(r.scene, faces.isNotEmpty())
             val im = p.img()
