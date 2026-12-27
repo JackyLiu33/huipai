@@ -29,10 +29,13 @@ object Dark {
 
     /** 压亮处、提暗处。[subject] 是要拍的那块（左、上、右、下，0..1），[face]：它是不是脸。返回亮处压了几档、暗处提了几档；本来就好的不动，都是 0。 */
     external fun relight(photo: Bitmap, subject: FloatArray, face: Boolean): FloatArray
-    /** 去痘。[mesh] 是脸上 478 个点，[spots] 是哪里有痘。返回留着没动的痣。 */
-    external fun heal(photo: Bitmap, box: IntArray, mesh: FloatArray, spots: FloatArray): FloatArray
-    /** 匀肤色、补一点光、还原鼻子大小。[layer] 是磨皮层，[focal] 是焦距有多少像素，不知道就是 0。 */
-    external fun soften(photo: Bitmap, box: IntArray, mesh: FloatArray, layer: FloatArray, moles: FloatArray, focal: Float)
+    /**
+     * 去痘，痣留着。[mesh] 是脸上 478 个点，[prob] 是哪里有痘；[said] 是人点过的，三个数一处：照片上的 x、y，1 留着、0 去掉。
+     * 返回找到的每一颗，四个数一颗：在这一块的左右、上下、多大（0..1），1 是当痣留着、0 是去掉了。
+     */
+    external fun heal(photo: Bitmap, box: IntArray, mesh: FloatArray, prob: FloatArray, said: FloatArray): FloatArray
+    /** 匀肤色、补一点光、还原鼻子大小。[layer] 是磨皮层，[specks] 是 heal 找到的，留着的痣不动；[focal] 是焦距有多少像素，不知道就是 0。 */
+    external fun soften(photo: Bitmap, box: IntArray, mesh: FloatArray, layer: FloatArray, specks: FloatArray, focal: Float)
     /** 照色表 [lut] 换颜色，撒颗粒，压四角。 */
     external fun grade(photo: Bitmap, lut: FloatArray, grain: Float, corner: Float)
     /** 左右翻。 */

@@ -169,7 +169,7 @@ class Glass(size: Size) : SurfaceHolder.Callback {
                 gl_Position = vec4(p * 2. - 1., 0, 1);
             }"""
 
-        /** 脸上：周围颜色差不多的点取平均，差得多的（眼睛、眉毛、轮廓）不掺和；比自己亮的多听一点，痘和痘印就往旁边的好皮肤上靠。然后查色表。 */
+        /** 脸上：周围颜色差不多的点取平均，差得多的（眼睛、眉毛、轮廓）不掺和；比自己亮的多听一点，痘和痘印就往旁边的好皮肤上靠；可要是红色也少了一截，那是痣、是眉毛胡子，不动它。然后查色表。 */
         const val PAINT = """#version 300 es
             #extension GL_OES_EGL_image_external_essl3 : require
             precision highp float;
@@ -195,18 +195,18 @@ class Glass(size: Size) : SurfaceHolder.Callback {
                     k = max(k, m);
                 }
                 if (k > 0.) {
-                    vec3 sum = c;
-                    float n = 1.;
+                    vec3 sum = c * 4.;
+                    float n = 4.;
                     for (int j = 0; j < 24; j++) {
                         float a = float(j) * 2.39996, r = wide * .05 * sqrt((float(j) + .5) / 24.);
                         vec3 s = texture(picture, uv + (turn * vec4(cos(a) * r, sin(a) * r * aspect, 0, 0)).xy).rgb;
-                        float w = max(0., 1. - mix(9., 2.4, step(0., dot(s - c, vec3(1)))) * length(s - c));
+                        float w = max(0., 1. - mix(9., 2.4, step(0., dot(s - c, vec3(1)))) * length(s - c) - 8. * max(0., (s.r - c.r) / max(c.r, .1) - .05));
                         sum += s * w;
                         n += w;
                     }
                     vec3 m = sum / n;
                     k *= clamp(min(c.r, m.r) * 4. - .8, 0., 1.);
-                    c = mix(c, m, .85 * k);
+                    c = mix(c, m, .95 * k);
                     c += .12 * k * c * (1. - c);
                 }
                 color = vec4(texture(look, c * (32. / 33.) + .5 / 33.).rgb, 1);

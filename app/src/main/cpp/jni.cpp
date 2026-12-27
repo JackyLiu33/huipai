@@ -23,13 +23,14 @@ std::vector<float> floats(JNIEnv* e, jfloatArray a) { std::vector<float> v(size_
 
 jfloatArray array(JNIEnv* e, const float* v, jsize n) { jfloatArray a = e->NewFloatArray(n); if (n > 0) e->SetFloatArrayRegion(a, 0, n, v); return a; }
 
-/// 三个三个地读
-std::vector<Vec3> points(const std::vector<float>& v) { std::vector<Vec3> o; for (size_t i = 0; i + 2 < v.size(); i += 3) o.push_back({v[i], v[i + 1], v[i + 2]}); return o; }
+/// N 个 N 个地读
+template <size_t N>
+std::vector<std::array<float, N>> every(const std::vector<float>& v) { std::vector<std::array<float, N>> o(v.size() / N); for (size_t i = 0; i < o.size() * N; ++i) o[i / N][i % N] = v[i]; return o; }
 
 Face person(JNIEnv* e, jintArray box, jfloatArray mesh) {
     std::array<jint, 4> b{};
     e->GetIntArrayRegion(box, 0, 4, b.data());
-    return {b[0], b[1], b[2], b[3], points(floats(e, mesh))};
+    return {b[0], b[1], b[2], b[3], every<3>(floats(e, mesh))};
 }
 
 }  // namespace
@@ -89,15 +90,15 @@ JNIEXPORT jfloatArray JNICALL Java_app_huipai_Dark_small(JNIEnv* e, jobject, job
 }
 
 /// @param box 脸那一块：左、上、宽、高（像素）
-JNIEXPORT jfloatArray JNICALL Java_app_huipai_Dark_heal(JNIEnv* e, jobject, jobject bitmap, jintArray box, jfloatArray mesh, jfloatArray spots) {
+JNIEXPORT jfloatArray JNICALL Java_app_huipai_Dark_heal(JNIEnv* e, jobject, jobject bitmap, jintArray box, jfloatArray mesh, jfloatArray prob, jfloatArray said) {
     Pixels p(e, bitmap);
-    const std::vector<Vec3> m = heal(p.p, int(p.i.stride), person(e, box, mesh), floats(e, spots).data());
-    return array(e, m.empty() ? nullptr : m[0].data(), jsize(m.size() * 3));
+    const std::vector<Speck> m = heal(p.p, int(p.i.stride), person(e, box, mesh), floats(e, prob).data(), every<3>(floats(e, said)));
+    return array(e, m.empty() ? nullptr : m[0].data(), jsize(m.size() * 4));
 }
 
-JNIEXPORT void JNICALL Java_app_huipai_Dark_soften(JNIEnv* e, jobject, jobject bitmap, jintArray box, jfloatArray mesh, jfloatArray layer, jfloatArray moles, jfloat focal) {
+JNIEXPORT void JNICALL Java_app_huipai_Dark_soften(JNIEnv* e, jobject, jobject bitmap, jintArray box, jfloatArray mesh, jfloatArray layer, jfloatArray specks, jfloat focal) {
     Pixels p(e, bitmap);
-    soften(p.p, int(p.i.width), int(p.i.height), int(p.i.stride), person(e, box, mesh), floats(e, layer).data(), points(floats(e, moles)), focal);
+    soften(p.p, int(p.i.width), int(p.i.height), int(p.i.stride), person(e, box, mesh), floats(e, layer).data(), every<4>(floats(e, specks)), focal);
 }
 
 JNIEXPORT void JNICALL Java_app_huipai_Dark_grade(JNIEnv* e, jobject, jobject bitmap, jfloatArray lut, jfloat grain, jfloat corner) {

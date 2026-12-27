@@ -15,8 +15,8 @@ import app.huipai.brain.tiltOf
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 做好的成片。[view] 是给屏幕看的，[before] 是拍下来的原样；[look] 是人挑的色调，自动配的是 null；[plain]：换回原图了。 */
-class Made(val shot: Shot, val before: Bitmap, val view: Bitmap, val did: Map<Fix, String>, val look: Look?, val plain: Boolean, val scene: Scene, val face: Boolean)
+/** 做好的成片。[view] 是给屏幕看的，[before] 是拍下来的原样；[look] 是人挑的色调，自动配的是 null；[plain]：换回原图了。[face]：看得见脸；[patched] 是修过的每一张，这次打开 App 以后没做过的就是空的。 */
+class Made(val shot: Shot, val before: Bitmap, val view: Bitmap, val did: Map<Fix, String>, val look: Look?, val plain: Boolean, val scene: Scene, val face: Boolean, val patched: List<Patched> = emptyList())
 
 /** 一次对比：左边是原来的，右边是更好的（建议，还没真的改）。 */
 class Compare(

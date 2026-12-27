@@ -18,6 +18,7 @@ import app.huipai.brain.Box
 import app.huipai.brain.Look
 import app.huipai.brain.Looks
 import app.huipai.brain.Models
+import app.huipai.brain.Moles
 import app.huipai.brain.Repair
 import app.huipai.brain.Scene
 import java.io.File
@@ -38,8 +39,8 @@ import kotlin.math.sin
 /** 能改的几样，按改的先后排。 */
 enum class Fix { LEVEL, ERASE, CROP, LIGHT, FACE, COLOR }
 
-/** 改好的照片：[photo] 是原尺寸，[view] 是给屏幕看的。[did] 是改了哪几样、分别怎么说。[face]：里面看得见脸。 */
-class Fixed(val photo: Bitmap, val view: Bitmap, val did: Map<Fix, String>, val scene: Scene, val face: Boolean)
+/** 改好的照片：[photo] 是原尺寸，[view] 是给屏幕看的。[did] 是改了哪几样、分别怎么说。[face]：里面看得见脸；[patched] 是修过的每一张。 */
+class Fixed(val photo: Bitmap, val view: Bitmap, val did: Map<Fix, String>, val scene: Scene, val face: Boolean, val patched: List<Patched>)
 
 /**
  * 拍的一张：成片在相册里（[uri]），拍下来的原样留在 App 里（[raw]），随时能换回去、换一种色调。
@@ -203,8 +204,9 @@ object Photos {
      * 照着 [r] 改 [b]（改完 [b] 就不能再用了）。[off] 里的不做；光线已经调过的（[lit]），只有脸太暗才再调。
      * @param look 人挑的色调；没挑就是 null，照着拍的是什么来配
      * @param focal 焦距是长边的几倍，不知道就是 0
+     * @param moles 人在脸上点过的，照他说的办 @param mirrored 这张是照镜子的样子（自拍）
      */
-    fun fix(b: Bitmap, r: Repair, off: Set<Fix>, lit: Boolean, models: Models, looks: Looks, look: Look?, focal: Float): Fixed {
+    fun fix(b: Bitmap, r: Repair, off: Set<Fix>, lit: Boolean, models: Models, looks: Looks, look: Look?, focal: Float, moles: Moles, mirrored: Boolean): Fixed {
         val did = LinkedHashMap<Fix, String>()
         val far = focal * max(b.width, b.height)
         var p = b
@@ -224,25 +226,25 @@ object Photos {
         fun inside(q: Box) = Box((q.x1 - f.x1) / f.w, (q.y1 - f.y1) / f.h, (q.x2 - f.x1) / f.w, (q.y2 - f.y1) / f.h).clip()
         val small = p.img()
         val faces = models.faces(small, r.scene.heads.map(::inside).filter { it.area > 0 }).filter { it.box.w > .03f }
+        val main = faces.maxByOrNull { it.box.area }?.box?.takeIf { it.w > .06f }
         if (Fix.LIGHT !in off) {
             // 有脸就看脸够不够亮（取脸中间那块皮肤），没有就看主角
-            val q = faces.maxByOrNull { it.box.area }?.box?.takeIf { it.w > .06f }
-            val at = if (q != null) Box(.85f * q.x1 + .15f * q.x2, .75f * q.y1 + .25f * q.y2, .15f * q.x1 + .85f * q.x2, .1f * q.y1 + .9f * q.y2).clip() else r.scene.box?.let(::inside) ?: Box.FULL
-            if (!lit || q != null && small.part((at.x1 * small.w).toInt(), (at.y1 * small.h).toInt(), max(2, (at.w * small.w).toInt()), max(2, (at.h * small.h).toInt())).gray(16, 16).sorted()[128] < 112) {
-                val (down, up) = Dark.relight(p, floatArrayOf(at.x1, at.y1, at.x2, at.y2), q != null)
-                if (down + up > 0) did[Fix.LIGHT] = when { down > .3f && up > .3f -> "亮处压下来，${if (q != null) "脸" else "暗处"}提亮了"; down > .3f -> "亮处压下来了"; up > .3f -> "${if (q != null) "脸" else "暗处"}提亮了"; else -> "光线调匀了一点" }
+            val at = main?.let { q -> Box(.85f * q.x1 + .15f * q.x2, .75f * q.y1 + .25f * q.y2, .15f * q.x1 + .85f * q.x2, .1f * q.y1 + .9f * q.y2).clip() } ?: r.scene.box?.let(::inside) ?: Box.FULL
+            if (!lit || main != null && small.part((at.x1 * small.w).toInt(), (at.y1 * small.h).toInt(), max(2, (at.w * small.w).toInt()), max(2, (at.h * small.h).toInt())).gray(16, 16).sorted()[128] < 112) {
+                val (down, up) = Dark.relight(p, floatArrayOf(at.x1, at.y1, at.x2, at.y2), main != null)
+                if (down + up > 0) did[Fix.LIGHT] = when { down > .3f && up > .3f -> "亮处压下来，${if (main != null) "脸" else "暗处"}提亮了"; down > .3f -> "亮处压下来了"; up > .3f -> "${if (main != null) "脸" else "暗处"}提亮了"; else -> "光线调匀了一点" }
             }
         }
-        if (Fix.FACE !in off && faces.isNotEmpty()) {
-            for (q in faces.take(6)) models.retouch(p, q, far)
-            did[Fix.FACE] = "皮肤修干净了，五官没动"
-        }
+        val patched = if (Fix.FACE in off) emptyList() else faces.take(6).map { models.retouch(p, it, far, moles, mirrored) }
+        if (patched.isNotEmpty()) did[Fix.FACE] = "皮肤修干净了，" + patched.sumOf { it.marks.count(Mark::kept) }.let { if (it > 0) "留着 $it 颗痣" else "五官没动" }
         if (Fix.COLOR !in off) {
             val l = look ?: Look.of(r.scene, faces.isNotEmpty())
-            Dark.grade(p, looks.table(p.img(), l, look != null), l.grain, l.corner)
-            did[Fix.COLOR] = "配了「${l.title}」色调"
+            val im = p.img()
+            val lift = if (Fix.LIGHT in off) 1f else looks.lift(im, main)
+            Dark.grade(p, looks.table(l, look != null, lift, im), l.grain, l.corner)
+            did[Fix.COLOR] = "配了「${l.title}」色调" + if (lift > 1.15f) "，整张提亮了" else ""
         }
-        return Fixed(p, view(p), did, r.scene, faces.isNotEmpty())
+        return Fixed(p, view(p), did, r.scene, faces.isNotEmpty(), patched)
     }
 
     /** 抹掉 [who]：取他周围一大块，交给模型补，补好的地方盖回来。 */

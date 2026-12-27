@@ -35,6 +35,7 @@ def listen():
     p = subprocess.Popen(['adb', 'logcat', '-v', 'raw', '-T', '1', '-s', 'Huipai:D'], stdout=subprocess.PIPE, text=True, errors='replace')
     for l in p.stdout:
         if l.startswith('photo '): last['photos'] = last.get('photos', 0) + 1; last['photo'] = l.strip()
+        if l.startswith('spots '): last['spots'] = [tuple(map(float, s.split(','))) for s in l.split()[1:]]      # 修过的脸上每一颗：左右、上下（0..1），留着没有
         m = re.search(r'phase=(\S+) dot=(\S+?),(\S+)', l)
         if m: last.update(phase=m[1], lean=float(re.search(r'lean=(\S+)', l)[1]) if 'lean=' in l else 0, x=None if m[2] == 'null' else float(m[2]), y=None if m[3] == 'null' else float(m[3]), raw=l.strip(), at=time.time(), n=last.get('n', 0) + 1)
 threading.Thread(target=listen, daemon=True).start()
@@ -97,6 +98,17 @@ elif sys.argv[1] == 'fix':      # 诊断页上点「一键改好」
     t0 = time.time(); tap_text('一键改好'); ok = wait_text('存到相册', 60); print('   改好了' if ok else '   没改成', round(time.time() - t0, 1), '秒', re.findall(r'text="([^"]+)"', screen())); shot(sys.argv[2] + '-fixed')
     if ok and 'person' in sys.argv[2]:      # 换一种色调、换一批文案、存下来
         tap_text('胶片'); time.sleep(1); wait_text('存到相册', 60); shot(sys.argv[2] + '-film'); swipe(1700, 700); shot(sys.argv[2] + '-words'); tap_text('换一批'); time.sleep(.5); shot(sys.argv[2] + '-words2')
+    if ok and 'mole' in sys.argv[2]:      # 两颗痣该留着，两颗痘该去掉；各点一颗换过来，再改一遍要照办
+        a = last.get('spots', []); keep, drop = [s for s in a if s[2]], [s for s in a if not s[2]]; good = len(keep) == 2 and len(drop) > 0
+        print('   痣留着', len(keep), '颗，去掉', len(drop), '颗', '' if good else '!! 痣没认对')
+        tap_text('痣没了？点这里'); time.sleep(1.5); shot(sys.argv[2] + '-spots'); m = re.search(r'content-desc="脸"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen())
+        if good and m:
+            x0, y0, x1, y1 = map(int, m.groups())
+            for s in (keep[0], drop[0]): sh('input', 'tap', str(int(x0 + s[0] * (x1 - x0))), str(int(y0 + s[1] * (y1 - y0)))); time.sleep(.6)
+            shot(sys.argv[2] + '-spots2'); tap_text('照这样改'); time.sleep(1); wait_text('存到相册', 60); shot(sys.argv[2] + '-said')
+            now = lambda s: min(last['spots'], key=lambda t: math.hypot(t[0] - s[0], t[1] - s[1]))[2]
+            print('   点过的换过来了' if not now(keep[0]) and now(drop[0]) else '   !! 点了没照办')
+        else: print('   !! 点了没照办：页面没出来')
     if ok and ('passerby' in sys.argv[2] or 'person' in sys.argv[2]): tap_text('存到相册'); print('   存下来了' if wait_text('发出去', 40) else '   没存成')
     for _ in range(2): sh('input', 'keyevent', 'KEYCODE_BACK'); time.sleep(1)
 elif sys.argv[1] == 'live':

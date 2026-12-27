@@ -14,13 +14,13 @@ constexpr std::array EYE1{33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 15
 constexpr std::array BROW1{70, 63, 105, 66, 107, 55, 65, 52, 53, 46}, BROW2{300, 293, 334, 296, 336, 285, 295, 282, 283, 276};
 constexpr std::array LIPS{61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185};
 
-using Spot = std::array<float, 2>;
+using Dot = std::array<float, 2>;
 
 /// 把一圈点围起来的地方填上 v。grow：往外多填多少。
-void fill(Plane& m, std::vector<Spot> p, float grow, float v) {
-    Spot c{};
-    for (const Spot& q : p) { c[0] += q[0] / float(p.size()); c[1] += q[1] / float(p.size()); }
-    for (Spot& q : p) { const float d = std::hypot(q[0] - c[0], q[1] - c[1]) + 1e-3f; for (size_t k : {0, 1}) q[k] += (q[k] - c[k]) / d * grow; }
+void fill(Plane& m, std::vector<Dot> p, float grow, float v) {
+    Dot c{};
+    for (const Dot& q : p) { c[0] += q[0] / float(p.size()); c[1] += q[1] / float(p.size()); }
+    for (Dot& q : p) { const float d = std::hypot(q[0] - c[0], q[1] - c[1]) + 1e-3f; for (size_t k : {0, 1}) q[k] += (q[k] - c[k]) / d * grow; }
     for (int y = 0; y < m.h; ++y) {
         std::vector<float> x;
         for (size_t i = 0, j = p.size() - 1; i < p.size(); j = i++) if ((p[i][1] > float(y)) != (p[j][1] > float(y))) x.push_back(p[j][0] + (float(y) - p[j][1]) / (p[i][1] - p[j][1]) * (p[i][0] - p[j][0]));
@@ -59,16 +59,16 @@ struct Patch {
 
 /// 脸在 n×n 的小图上的样子。
 struct Map {
-    std::vector<Spot> p; float wide;      // 每个点、脸有多宽
+    std::vector<Dot> p; float wide;      // 每个点、脸有多宽
     Map(const Face& f, int n) {
         for (const Vec3& q : f.mesh) p.push_back({(q[0] - float(f.x)) * float(n) / float(f.w) - .5f, (q[1] - float(f.y)) * float(n) / float(f.h) - .5f});
         wide = std::hypot(p[454][0] - p[234][0], p[454][1] - p[234][1]);
     }
-    template <class A> std::vector<Spot> ring(const A& ids) const { std::vector<Spot> o; for (int i : ids) o.push_back(p[size_t(i)]); return o; }
+    template <class A> std::vector<Dot> ring(const A& ids) const { std::vector<Dot> o; for (int i : ids) o.push_back(p[size_t(i)]); return o; }
     /// 能动的皮肤：脸的轮廓（往上多给一截额头），去掉眼睛、眉毛、嘴。
     Plane skin(int n) const {
         Plane m(n, n);
-        std::vector<Spot> o = ring(OVAL);
+        std::vector<Dot> o = ring(OVAL);
         const float dx = p[10][0] - p[152][0], dy = p[10][1] - p[152][1], d = std::hypot(dx, dy) + 1e-3f;
         for (size_t i : {0, 1, 2, 3, 4, 32, 33, 34, 35}) { o[i][0] += dx / d * wide * .14f; o[i][1] += dy / d * wide * .14f; }
         fill(m, o, 0, 1);
@@ -89,6 +89,62 @@ Plane patch(const Plane& a, const Plane& keep) {
     return x;
 }
 
+/// 网络说像痘的一颗，在 S×S 的小图上占了哪些点。
+struct Mark {
+    std::vector<int> at; int x0 = S, y0 = S, x1 = 0, y1 = 0;
+    int told = 0;      // 1 留着，-1 去掉，0 还没定；人说了算的是 2、-2
+    void add(int k) { const int x = k % S, y = k / S; at.push_back(k); x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+    float cx() const { return float(x0 + x1) / 2; }
+    float cy() const { return float(y0 + y1) / 2; }
+    float far(float x, float y) const { return std::hypot(x - cx(), y - cy()); }
+    float size() const { return float(std::max(x1 - x0, y1 - y0)) / 2; }
+};
+
+/// 像不像痣，大于 0 就是。痣小、圆、边缘利落，在皮肤的纹理里一眼看得到，颜色偏褐；痘和痘印散一些、红一些。
+/// 要在原来的大小上看：缩小了，小痣就糊成浅浅的一点，和痘印分不出来。base 是没有这颗时的皮肤，clear 是哪里是好皮肤。
+/// 几个系数是拿 49 张脸上的六百多颗，一颗颗认过以后算出来的：真痣留得住九成五以上，别的只错留百分之二三。
+float mole(const Patch& q, const Rgb& base, const Plane& clear, const Mark& m, int r, float wide) {
+    const float fx = float(S) / float(q.w), fy = float(S) / float(q.h), W = wide / fx;      // W：脸有多少像素宽
+    const int X = std::max(0, int(float(m.x0 - 4 * r) / fx)), Y = std::max(0, int(float(m.y0 - 4 * r) / fy)), w = std::min(q.w, int(float(m.x1 + 1 + 4 * r) / fx)) - X, h = std::min(q.h, int(float(m.y1 + 1 + 4 * r) / fy)) - Y;
+    const auto sx = [&](int x) { return (float(X + x) + .5f) * fx - .5f; };
+    const auto sy = [&](int y) { return (float(Y + y) + .5f) * fy - .5f; };
+    Rgb t{Plane(w, h), Plane(w, h), Plane(w, h)};
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) for (size_t k = 0; k < 3; ++k) t[k].at(x, y) = float(q.at(X + x, Y + y)[k]) / 255;
+    for (int n = int(W * W * 2.25e-6f + .5f); n > 0; --n) for (Plane& p : t) p = blur(p);      // 先抹掉噪点
+    // 每个点比该有的皮肤暗几成
+    Plane d(w, h);
+    std::vector<float> calm;
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        const float a = .299f * t[0].at(x, y) + .587f * t[1].at(x, y) + .114f * t[2].at(x, y), b = .299f * look(base[0], sx(x), sy(y)) + .587f * look(base[1], sx(x), sy(y)) + .114f * look(base[2], sx(x), sy(y));
+        d.at(x, y) = 1 - a / std::max(b, .02f);
+        if (look(clear, sx(x), sy(y)) > .99f) calm.push_back(d.at(x, y));
+    }
+    float tex = .02f;      // 旁边的好皮肤，自己有多少深深浅浅
+    if (calm.size() > 20) { const float mid = quantile(calm, .5f); for (float& v : calm) v = std::abs(v - mid); tex = std::max(.005f, 1.48f * quantile(calm, .5f)); }
+    // 最暗的一点，和它周围连成一片的
+    int px = 0, py = 0;
+    float peak = 0;
+    for (int k : m.at) for (int y = std::max(0, int(float(k / S - r) / fy) - Y); y < std::min(h, int(float(k / S + r + 1) / fy) - Y); ++y) for (int x = std::max(0, int(float(k % S - r) / fx) - X); x < std::min(w, int(float(k % S + r + 1) / fx) - X); ++x) if (d.at(x, y) > peak) { peak = d.at(x, y); px = x; py = y; }
+    if (peak < .05f) return -9;
+    const auto part = [&](float least) {
+        std::vector<uint8_t> in(d.v.size());
+        std::vector<int> o{py * w + px};
+        in[size_t(o[0])] = 1;
+        for (size_t i = 0; i < o.size(); ++i) { const int k = o[i], x = k % w, y = k / w; for (int n : {x > 0 ? k - 1 : k, x < w - 1 ? k + 1 : k, y > 0 ? k - w : k, y < h - 1 ? k + w : k}) if (!in[size_t(n)] && d.v[size_t(n)] > least * peak) { in[size_t(n)] = 1; o.push_back(n); } }
+        return o;
+    };
+    const std::vector<int> half = part(.5f);
+    const float n = float(half.size()), size = std::sqrt(n * 4 / 3.1416f) / W, sharp = float(part(.75f).size()) / float(part(.25f).size());
+    float mx = 0, my = 0, xx = 0, yy = 0, xy = 0;
+    for (int k : half) { mx += float(k % w) / n; my += float(k / w) / n; }
+    for (int k : half) { const float x = float(k % w) - mx, y = float(k / w) - my; xx += x * x / n; yy += y * y / n; xy += x * y / n; }
+    const float s = (xx + yy) / 2, e = std::hypot((xx - yy) / 2, xy), lean = std::sqrt((s + e + .1f) / (std::max(0.f, s - e) + .1f));      // 长是宽的几倍
+    std::array<float, 2> drop{};      // 红、绿各少了多少：褐色的两样都少，红的只少绿
+    for (int k : part(.7f)) for (size_t z : {0, 1}) drop[z] += t[z].v[size_t(k)] / std::max(.02f, look(base[z], sx(k % w), sy(k / w)));
+    const float all = float(part(.7f).size()), tone = std::log(std::max(.05f, drop[0] / all)) / std::min(-1e-3f, std::log(std::max(.05f, drop[1] / all)));
+    return 2 * std::log(peak) + 3 * std::log(std::clamp(peak / tex, 1.f, 40.f)) + 8 * std::clamp(tone, .35f, .55f) + 9 * std::min(sharp, .4f) - 2.2f * std::min(lean, 3.f) - 3.7f * std::log(size) - 24;
+}
+
 }  // namespace
 
 std::vector<float> small(uint8_t* rgba, int stride, int x, int y, int w, int h, int n) {
@@ -97,14 +153,14 @@ std::vector<float> small(uint8_t* rgba, int stride, int x, int y, int w, int h, 
     return o;
 }
 
-std::vector<Vec3> heal(uint8_t* rgba, int stride, const Face& f, const float* prob) {
+std::vector<Speck> heal(uint8_t* rgba, int stride, const Face& f, const float* prob, const std::vector<Vec3>& said) {
     const Patch q{rgba, stride, f.x, f.y, f.w, f.h};
     const Map map(f, S);
     const Plane skin = map.skin(S);
     const Rgb c = q.small(S);
-    const auto lum = [&](size_t i) { return .299f * c[0].v[i] + .587f * c[1].v[i] + .114f * c[2].v[i]; };
+    const int r = std::max(1, int(map.wide * .006f + .5f));
+    const float fx = float(S) / float(f.w), fy = float(S) / float(f.h);
     // 一颗一颗分开
-    struct Mark { std::vector<int> at; int x0 = S, y0 = S, x1 = 0, y1 = 0; };
     std::vector<Mark> marks;
     std::vector<uint8_t> seen(size_t(S) * S);
     for (int i = 0; i < S * S; ++i) if (!seen[size_t(i)] && prob[i] > .3f && skin.v[size_t(i)] > 0) {
@@ -113,40 +169,39 @@ std::vector<Vec3> heal(uint8_t* rgba, int stride, const Face& f, const float* pr
         seen[size_t(i)] = 1;
         while (!todo.empty()) {
             const int k = todo.back(), x = k % S, y = k / S;
-            todo.pop_back(); m.at.push_back(k);
-            m.x0 = std::min(m.x0, x); m.x1 = std::max(m.x1, x); m.y0 = std::min(m.y0, y); m.y1 = std::max(m.y1, y);
+            todo.pop_back(); m.add(k);
             for (int n : {x > 0 ? k - 1 : k, x < S - 1 ? k + 1 : k, y > 0 ? k - S : k, y < S - 1 ? k + S : k}) if (!seen[size_t(n)] && prob[n] > .3f) { seen[size_t(n)] = 1; todo.push_back(n); }
         }
         if (float(m.at.size()) < .012f * map.wide * map.wide) marks.push_back(std::move(m));
     }
-    const int r = std::max(1, int(map.wide * .006f + .5f));
-    Plane keep(S, S);
-    std::fill(keep.v.begin(), keep.v.end(), 1.f);
-    std::vector<Vec3> moles;
-    std::erase_if(marks, [&](const Mark& m) {
-        // 痣比周围黑得多；痘和痘印是红的、褐的，没那么黑
-        std::vector<float> in;
-        for (int k : m.at) in.push_back(lum(size_t(k)));
-        std::sort(in.begin(), in.end());
-        float ring = 0, core = 0;
-        int n = 0;
-        for (int y = std::max(0, m.y0 - 4 * r); y <= std::min(S - 1, m.y1 + 4 * r); ++y) for (int x = std::max(0, m.x0 - 4 * r); x <= std::min(S - 1, m.x1 + 4 * r); ++x)
-            if (const size_t i = size_t(y * S + x); prob[i] < .1f && skin.v[i] > 0) { ring += lum(i); ++n; }
-        const size_t half = std::max<size_t>(1, in.size() / 5);
-        for (size_t i = 0; i < half; ++i) core += in[i] / float(half);
-        if (n == 0) return true;
-        ring /= float(n);
-        const bool mole = core < ring * lerp(.62f, .8f, smooth(.3f, .5f, ring));      // 皮肤深的人，痘印本来就黑，门槛高一点
-        if (mole) moles.push_back({float(m.x0 + m.x1 + 1) / (2.f * S), float(m.y0 + m.y1 + 1) / (2.f * S), float(std::max(m.x1 - m.x0, m.y1 - m.y0) + 2 * r) / (2.f * S)});
-        for (int k : m.at) for (int v = -2 * r; v <= 2 * r; ++v) for (int u = -2 * r; u <= 2 * r; ++u) if (u * u + v * v <= 4 * r * r) keep.v[size_t(std::clamp(k / S + v, 0, S - 1) * S + std::clamp(k % S + u, 0, S - 1))] = 0;
-        return mole;
-    });
-    if (marks.empty()) return moles;
-
+    // 人点过的：离得最近的那颗照他说的办；那里什么都没认出来，又说要去掉，就补上一小块
+    for (const Vec3& t : said) {
+        const float x = (t[0] - float(f.x)) * fx, y = (t[1] - float(f.y)) * fy;
+        Mark* near = nullptr;
+        float best = .04f * map.wide;
+        for (Mark& m : marks) if (const float d = m.far(x, y); d < best) { best = d; near = &m; }
+        if (near) near->told = t[2] > 0 ? 2 : -2;
+        else if (x >= 0 && y >= 0 && x < S && y < S && skin.at(int(x), int(y)) > 0) {
+            Mark m;
+            m.told = t[2] > 0 ? 2 : -2;
+            const int n = std::max(1, int(map.wide * .008f + .5f));
+            for (int v = -n; v <= n; ++v) for (int u = -n; u <= n; ++u) if (u * u + v * v <= n * n) m.add(std::clamp(int(y) + v, 0, S - 1) * S + std::clamp(int(x) + u, 0, S - 1));
+            marks.push_back(std::move(m));
+        }
+    }
+    if (marks.empty()) return {};
+    // 没有这些点，皮肤该是什么颜色：只照着四周的好皮肤推，头发、眉毛不算
+    Plane keep = skin;
+    for (const Mark& m : marks) for (int k : m.at) for (int v = -2 * r; v <= 2 * r; ++v) for (int u = -2 * r; u <= 2 * r; ++u) if (u * u + v * v <= 4 * r * r) keep.v[size_t(std::clamp(k / S + v, 0, S - 1) * S + std::clamp(k % S + u, 0, S - 1))] = 0;
     Rgb base, soft;
     for (size_t k = 0; k < 3; ++k) { base[k] = gauss(patch(c[k], keep), map.wide * .006f); soft[k] = gauss(c[k], map.wide * .012f); }
-    const float fx = float(S) / float(f.w), fy = float(S) / float(f.h);
-    for (const Mark& m : marks) {
+    for (Mark& m : marks) if (m.told == 0) m.told = mole(q, base, keep, m, r, map.wide) > 0 ? 1 : -1;
+    // 一颗痣有时认成挨着的两块：留着的旁边紧挨着的，一起留着，免得缺一角
+    for (Mark& m : marks) if (m.told == -1) for (const Mark& o : marks) if (o.told > 0 && o.far(m.cx(), m.cy()) < o.size() + m.size() + float(r)) { m.told = 1; break; }
+    std::vector<Speck> all;
+    for (const Mark& m : marks) all.push_back({(m.cx() + .5f) / S, (m.cy() + .5f) / S, (m.size() + float(r)) / S, m.told > 0 ? 1.f : 0.f});
+
+    for (const Mark& m : marks) if (m.told < 0) {
         const int p = 3 * r, x0 = std::max(0, m.x0 - p), y0 = std::max(0, m.y0 - p), w = std::min(S, m.x1 + p + 1) - x0, h = std::min(S, m.y1 + p + 1) - y0;
         // 附近哪块皮肤最平整、颜色最像，就借它的纹理
         float best = 1e9f, ox = 0, oy = 0;
@@ -157,7 +212,7 @@ std::vector<Vec3> heal(uint8_t* rgba, int stride, const Face& f, const float* pr
             float bad = 0, mean = 0, sq = 0, off = 0;
             for (int j = 0; j < h; j += 2) for (int i = 0; i < w; i += 2) {
                 const size_t k = size_t((v + j) * S + u + i);
-                bad += keep.v[k] * skin.v[k] > 0 ? 0.f : 1.f; mean += soft[1].v[k]; sq += soft[1].v[k] * soft[1].v[k];
+                bad += keep.v[k] > 0 ? 0.f : 1.f; mean += soft[1].v[k]; sq += soft[1].v[k] * soft[1].v[k];
                 for (size_t z = 0; z < 3; ++z) off += soft[z].v[k] - base[z].at(x0 + i, y0 + j);
             }
             const float n = float(((h + 1) / 2) * ((w + 1) / 2)), cost = 60 * bad / n + std::abs(off) / n + 4 * std::sqrt(std::max(0.f, sq / n - mean * mean / (n * n)));
@@ -179,10 +234,10 @@ std::vector<Vec3> heal(uint8_t* rgba, int stride, const Face& f, const float* pr
             }
         }
     }
-    return moles;
+    return all;
 }
 
-void soften(uint8_t* rgba, int W, int H, int stride, const Face& f, const float* layer, const std::vector<Vec3>& moles, float focal) {
+void soften(uint8_t* rgba, int W, int H, int stride, const Face& f, const float* layer, const std::vector<Speck>& spots, float focal) {
     const Patch q{rgba, stride, f.x, f.y, f.w, f.h};
     const Map map(f, L);
     const Rgb c = q.small(L);
@@ -192,7 +247,7 @@ void soften(uint8_t* rgba, int W, int H, int stride, const Face& f, const float*
     Rgb m{Plane(L, L), Plane(L, L), Plane(L, L)};
     for (int y = 0; y < L; ++y) for (int x = 0; x < L; ++x) {
         float k = .8f * std::clamp(float(std::min({x, y, L - 1 - x, L - 1 - y})) / 20.f, 0.f, 1.f);
-        for (const Vec3& s : moles) k *= smooth(1.f, 1.6f, std::hypot(float(x) - s[0] * L, float(y) - s[1] * L) / (s[2] * L));
+        for (const Speck& s : spots) if (s[3] > 0) k *= smooth(1.f, 1.6f, std::hypot(float(x) - s[0] * L, float(y) - s[1] * L) / (s[2] * L));
         for (size_t z = 0; z < 3; ++z) m[z].at(x, y) = (layer[z * n + size_t(y * L + x)] - .5f) * k;
     }
     // 泛红：比脸上大多数地方红出来的，收回一半
@@ -207,7 +262,7 @@ void soften(uint8_t* rgba, int W, int H, int stride, const Face& f, const float*
     double sum = 0; int cnt = 0;
     for (int y = 0; y < H; y += 16) for (int x = 0; x < W; x += 16, ++cnt) { const uint8_t* p = rgba + size_t(y) * size_t(stride) + size_t(x) * 4; sum += double(decode((.299f * float(p[0]) + .587f * float(p[1]) + .114f * float(p[2])) / 255)); }
     const float lift = std::clamp(.12f + .12f * std::log2(float(sum / cnt) / std::max(.02f, face)), .08f, .34f);
-    const Spot mid = map.p[6];
+    const Dot mid = map.p[6];
     Plane glow(L, L);
     for (int y = 0; y < L; ++y) for (int x = 0; x < L; ++x) glow.at(x, y) = lift * smooth(1.2f, .25f, std::hypot(float(x) - mid[0], (float(y) - mid[1]) * .8f) / map.wide);
 

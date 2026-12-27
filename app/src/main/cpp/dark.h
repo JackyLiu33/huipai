@@ -82,10 +82,12 @@ void mirror(uint8_t* rgba, int w, int h, int stride);      // 左右翻
 struct Face { int x = 0, y = 0, w = 0, h = 0; std::vector<Vec3> mesh; };
 /// 照片上 (x, y) 起 w×h 的一块，按面积平均缩成 n×n：红、绿、蓝三个平面，0..1
 std::vector<float> small(uint8_t* rgba, int stride, int x, int y, int w, int h, int n);
-/// 祛痘。spots 是网络说的哪里有痘（768×768）。返回不能动的痣：在这一块的什么地方、多大（0..1）
-std::vector<Vec3> heal(uint8_t* rgba, int stride, const Face& f, const float* spots);
-/// 匀肤色、补光、还原鼻子大小。layer 是网络给的磨皮层（3×512×512）；focal 是焦距（像素），不知道就是 0
-void soften(uint8_t* rgba, int w, int h, int stride, const Face& f, const float* layer, const std::vector<Vec3>& moles, float focal);
+/// 脸上的一颗：在这一块的什么地方（左右、上下）、多大（0..1），1 是当痣留着、0 是去掉了
+using Speck = std::array<float, 4>;
+/// 祛痘。prob 是网络说的哪里有痘（768×768）；said 是人点过的：照片上的 x、y，1 留着、0 去掉。返回找到的每一颗
+std::vector<Speck> heal(uint8_t* rgba, int stride, const Face& f, const float* prob, const std::vector<Vec3>& said);
+/// 匀肤色、补光、还原鼻子大小，留着的痣不动。layer 是网络给的磨皮层（3×512×512）；focal 是焦距（像素），不知道就是 0
+void soften(uint8_t* rgba, int w, int h, int stride, const Face& f, const float* layer, const std::vector<Speck>& spots, float focal);
 
 /// 旧照片的光线：压亮处、提暗处。subject 是要拍的那块在哪（0..1），face：它是不是人脸。返回亮处、暗处各改了多少（档）；本来就好的不动，返回 0。
 std::array<float, 2> relight(uint8_t* rgba, int w, int h, int stride, const std::array<float, 4>& subject, bool face);

@@ -25,12 +25,9 @@ class Looks(private val data: ByteArray) {
     /** 上几成。黑白不能留一点颜色，得上满。 */
     private fun much(l: Look, picked: Boolean) = if (l == Look.MONO) 1f else if (picked) PICKED else AUTO
 
-    /** 只有色调，取景时用。[picked]：人自己挑的，浓一点。 */
-    fun table(l: Look, picked: Boolean) = of(l).let { t -> FloatArray(SIZE) { lerp(same(it), t[it], much(l, picked)) } }
-
-    /** 成片用的：先把灯光染上去的黄去掉一点，再上色调。 */
-    fun table(im: Img, l: Look, picked: Boolean): FloatArray {
-        val gain = white(im)
+    /** 先提亮 [lift] 倍，再上色调。[picked]：人自己挑的，浓一点。成片（[im]）还要先把灯光染上去的黄去掉一点。 */
+    fun table(l: Look, picked: Boolean, lift: Float, im: Img? = null): FloatArray {
+        val gain = im?.let(::white) ?: floatArrayOf(1f, 1f, 1f)
         val k = much(l, picked)
         val look = of(l)
         val out = FloatArray(SIZE)
@@ -38,10 +35,29 @@ class Looks(private val data: ByteArray) {
         val t = FloatArray(3)
         for (i in 0 until SIZE step 3) {
             for (z in 0..2) c[z] = min(1f, same(i + z) * gain[z])
+            brighten(c, lift)
             look.at(c, t)
             for (z in 0..2) out[i + z] = lerp(c[z], t[z], k)
         }
         return out
+    }
+
+    /** 有脸（[face]）的照片整张灰暗、连一处亮的都没有，该提亮几倍：提到最亮的地方接近白、或者脸够亮了为止，最多大半档。本来就亮的、没有脸的是 1。 */
+    fun lift(im: Img, face: Box?): Float {
+        if (face == null) return 1f
+        val top = im.gray(128, 128).sorted().let { it[it.size * 995 / 1000] }
+        val skin = im.part(((face.cx - .3f * face.w) * im.w).toInt().coerceAtLeast(0), ((face.cy - .2f * face.h) * im.h).toInt().coerceAtLeast(0), max(2, (.6f * face.w * im.w).toInt()), max(2, (.6f * face.h * im.h).toInt())).gray(16, 16).sorted()[128]
+        return min(decode(.9f) / decode(top / 255), .32f / decode(max(8f, skin) / 255)).coerceIn(1f, 1.7f)
+    }
+
+    /** 提亮 [g] 倍，越亮的提得越少：全白的还是全白，不会糊成一片。 */
+    private fun brighten(c: FloatArray, g: Float) {
+        for (z in 0..2) c[z] = encode(decode(c[z]) * g)
+        val u = (c.max() - KNEE) / (1 - KNEE)
+        if (u <= 0) return
+        val full = (encode(g) - KNEE) / (1 - KNEE)
+        val k = (KNEE + (1 - KNEE) * u * (1 + u / (full * full)) / (1 + u)) / c.max()
+        for (z in 0..2) c[z] *= k
     }
 
     /** 灯光把白的东西染黄了多少：找亮的、颜色淡的，往白里拉一半。只有白的偏黄、整张也偏黄才动：窗外发蓝、屋里发黄的，拉哪边都不对。 */
@@ -75,6 +91,12 @@ class Looks(private val data: ByteArray) {
         /** 色调上几成：自动配的淡一点，自己挑的浓一点。 */
         private const val AUTO = .65f
         private const val PICKED = .85f
+        /** 提亮时，比这更亮的就收着提。 */
+        private const val KNEE = .75f
+
+        /** 线性亮度 ↔ 照片里存的数值。 */
+        private fun decode(e: Float) = if (e <= .04045f) e / 12.92f else ((e + .055f) / 1.055f).pow(2.4f)
+        private fun encode(x: Float) = if (x <= .0031308f) 12.92f * x else 1.055f * x.pow(1 / 2.4f) - .055f
 
         /** 什么都不改的那张表。 */
         private fun same(i: Int) = when (i % 3) { 0 -> i / 3 % N; 1 -> i / 3 / N % N; else -> i / 3 / N / N } / (N - 1f)

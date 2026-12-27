@@ -35,8 +35,15 @@ python3 -c "
 from PIL import Image
 a = Image.open('scripts/photos/person.jpg').convert('RGB'); who = a.crop((384, 600, 900, 1200)); b = a.crop((0, 0, 900, 600)).resize((900, 1200))
 b.paste(who.resize((760, 883)), (140, 317)); b.paste(who.resize((280, 325)).crop((140, 0, 280, 325)), (0, 120)); b.save('/tmp/passerby.jpg', quality=95)"
+# mole：同一张脸放大，画上两颗痣、两颗痘
+python3 -c "
+from PIL import Image, ImageDraw, ImageFilter
+a = Image.open('scripts/photos/person.jpg').convert('RGB').crop((500, 600, 800, 1000)).resize((1200, 1600), Image.LANCZOS)
+for x, y, r, c, k, soft in ((760, 640, 5, (70, 42, 34), .8, 1.5), (720, 590, 4, (110, 74, 60), .6, 1.5), (440, 640, 11, (190, 70, 70), .55, 5), (470, 585, 9, (196, 84, 80), .5, 4)):
+    m = Image.new('L', a.size, 0); ImageDraw.Draw(m).ellipse((x - r, y - r, x + r, y + r), fill=int(255 * k)); a.paste(Image.new('RGB', a.size, c), (0, 0), m.filter(ImageFilter.GaussianBlur(soft)))
+a.save('/tmp/mole.jpg', quality=95)"
 i=0
-for f in passerby person coffee rocket; do
+for f in passerby person mole coffee rocket; do
   i=$((i+1))
   P=scripts/photos/$f.jpg; [ -f $P ] || P=/tmp/$f.jpg
   adb push $P /sdcard/Pictures/$f.jpg > /dev/null
@@ -72,7 +79,7 @@ import re, sys
 for f in sys.argv[1:]: b = open(f, 'rb').read(); n = int(re.search(rb'MicroVideoOffset="(\d+)"', b)[1]); print('整个', len(b), '视频', n, '视频开头', b[-n + 4:-n + 8], '照片结尾', b[-n - 2:-n], '0x8897', b'\x88\x97\x00\x01\x00\x00\x00\x01\x01' in b[:70000])
 PY
 
-if grep -q -e "麦克风不该开着" -e "取景是黑的" /tmp/trial.log; then exit 1; fi
+if grep -q -e "麦克风不该开着" -e "取景是黑的" -e "痣没认对" -e "点了没照办" /tmp/trial.log; then exit 1; fi
 echo "== 有没有崩溃"
 if adb logcat -d | grep -A 3 "FATAL EXCEPTION" | grep -q "Process: $PKG"; then echo "崩溃了"; exit 1; fi
 adb shell pidof $PKG > /dev/null || { echo "App 不在了"; exit 1; }

@@ -258,16 +258,18 @@ class Models(private val load: (String) -> ByteArray) {
     /**
      * 脸上的 478 个点：x、y、深浅，单位都是照片的像素，从这一块的左上角算起。
      * @param part 脸周围那一块，缩成了 [n]×[n]，原来是 [w]×[h] @param f 脸在这一块里的什么地方
+     * @param flip 照镜子看：第几个点是左右翻过来以后的，位置还是没翻时的
      */
-    fun mesh(part: FloatArray, n: Int, w: Int, h: Int, f: Face): FloatArray {
+    fun mesh(part: FloatArray, n: Int, w: Int, h: Int, f: Face, flip: Boolean = false): FloatArray {
         // 按两只眼睛摆正了再看
         val (a, b) = f.points
         val turn = atan2((b.second - a.second) * h, (b.first - a.first) * w)
         val k = 1.5f * max(f.box.w * w, f.box.h * h) / 256
         val c = cos(turn) * k
         val s = sin(turn) * k
-        fun x(i: Float, j: Float) = f.box.cx * w + (i - 128) * c - (j - 128) * s
-        fun y(i: Float, j: Float) = f.box.cy * h + (i - 128) * s + (j - 128) * c
+        fun side(i: Float) = if (flip) 127 - i else i - 128
+        fun x(i: Float, j: Float) = f.box.cx * w + side(i) * c - (j - 128) * s
+        fun y(i: Float, j: Float) = f.box.cy * h + side(i) * s + (j - 128) * c
         val m = 256 * 256
         val im = FloatArray(3 * m)
         for (i in 0 until m) {

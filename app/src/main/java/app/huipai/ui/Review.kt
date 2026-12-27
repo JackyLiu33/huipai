@@ -83,11 +83,11 @@ import java.io.IOException
 @Composable
 fun Review(c: Compare, studio: Studio, onAnother: () -> Unit, onClose: () -> Unit) = if (c.made != null) Finished(c, c.made, studio, onAnother, onClose) else Old(c, studio, onAnother, onClose)
 
-/** 整页的架子：左上角关掉，中间能往下翻，按钮一直在最下面。 */
+/** 整页的架子：左上角关掉，中间能往下翻，按钮一直在最下面。底下要是还有一页，点不到它。 */
 @Composable
-private fun Page(onClose: () -> Unit, buttons: @Composable ColumnScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun Page(onClose: () -> Unit, buttons: @Composable ColumnScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
     BackHandler(onBack = onClose)
-    Column(Modifier.fillMaxSize().background(C.page).safeDrawingPadding()) {
+    Column(Modifier.fillMaxSize().background(C.page).pointerInput(Unit) {}.safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) { RoundButton(R.drawable.ic_close, "关闭", onClick = onClose) }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), content = content)
         Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), Arrangement.spacedBy(10.dp), content = buttons)
@@ -103,10 +103,11 @@ private fun Finished(c: Compare, first: Made, studio: Studio, onAnother: () -> U
     var m by remember { mutableStateOf(first) }
     var busy by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf(false) }
-    fun change(look: Look?, plain: Boolean) {
+    var picking by remember { mutableStateOf(false) }
+    fun change(look: Look?, plain: Boolean, then: () -> Unit = {}) {
         busy = true
         studio.redo(m, look, plain) {
-            if (it != null) m = it else Toast.makeText(context, "没换成，这张照片可能已经删了", Toast.LENGTH_LONG).show()
+            if (it != null) { m = it; then() } else Toast.makeText(context, "没换成，这张照片可能已经删了", Toast.LENGTH_LONG).show()
             busy = false
         }
     }
@@ -119,7 +120,11 @@ private fun Finished(c: Compare, first: Made, studio: Studio, onAnother: () -> U
             Alone(m.view, if (busy) .5f else 1f, m.before.takeIf { held }, film?.let { m.shot.uri to it })
             if (busy) CircularProgressIndicator(color = C.amber)
         }
-        T("按住这里看原图", 13, Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp).clip(CircleShape).background(C.card).pointerInput(Unit) { detectTapGestures(onPress = { held = true; tryAwaitRelease(); held = false }) }.padding(horizontal = 18.dp, vertical = 8.dp), C.dim)
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
+            T("按住这里看原图", 13, Modifier.clip(CircleShape).background(C.card).pointerInput(Unit) { detectTapGestures(onPress = { held = true; tryAwaitRelease(); held = false }) }.padding(horizontal = 18.dp, vertical = 8.dp), C.dim)
+            // 重开过 App，去掉了哪些就不记得了：重新做一遍再给他看
+            if (m.face && !m.plain) Missing(!busy) { if (m.patched.isEmpty()) change(m.look, false) { picking = m.patched.isNotEmpty() } else picking = true }
+        }
         Strip(studio, m.before, Look.of(m.scene, m.face), m.look, m.plain, busy, { change(m.look, true) }) { change(it, false) }
         Captions { studio.captions(c, m.scene, m.face, it) }
         if (m.did.isNotEmpty()) Part("帮你做了什么") { for (d in m.did.values) Line(R.drawable.ic_check, C.green, d) }
@@ -131,7 +136,16 @@ private fun Finished(c: Compare, first: Made, studio: Studio, onAnother: () -> U
         Faults(c)
         T("原图在会拍里留 ${Photos.DAYS} 天，点上面的「原图」随时能换回去", 13, Modifier.padding(vertical = 16.dp), C.faint)
     }
+    if (picking) Spots(m.patched, { picking = false }) {
+        for ((f, marks) in it) studio.say(f, marks)
+        picking = false
+        change(m.look, false)
+    }
 }
+
+/** 痣被当成痘去掉了，从这里补回来。 */
+@Composable
+private fun Missing(on: Boolean, onClick: () -> Unit) = T("痣没了？点这里", 13, Modifier.clip(CircleShape).background(C.card).clickable(enabled = on, onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp), C.amber)
 
 /** 色调：每一种都先在这张照片的小样上试给人看。[plain]：现在是原图；[onPlain] 是换回原图，旧照片没有这一项。 */
 @Composable
@@ -188,6 +202,7 @@ private fun Old(c: Compare, studio: Studio, onAnother: () -> Unit, onClose: () -
     var saved by remember { mutableStateOf<Uri?>(null) }
     /** 看过了，没有要改的。 */
     var fine by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
     fun mend(skip: Set<Fix>, wear: Look?) {
         busy = true
         off = skip
@@ -215,10 +230,18 @@ private fun Old(c: Compare, studio: Studio, onAnother: () -> Unit, onClose: () -
         BigButton("再看一张旧照", color = C.raised, ink = C.text, onClick = onAnother)
     }) {
         if (f == null) Judged(c) else {
-            Mended(c, f, said, off, busy, { mend(it, look) }) { Strip(studio, c.photo, Look.of(f.scene, f.face), look, false, busy || Fix.COLOR in off, null) { mend(off, it) } }
+            Mended(c, f, said, off, busy, { mend(it, look) }) {
+                if (f.patched.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.Center) { Missing(!busy) { picking = true } }
+                Strip(studio, c.photo, Look.of(f.scene, f.face), look, false, busy || Fix.COLOR in off, null) { mend(off, it) }
+            }
             Captions { studio.captions(c, f.scene, f.face, it) }
             Faults(c)
         }
+    }
+    if (picking && f != null) Spots(f.patched, { picking = false }) {
+        for ((face, marks) in it) studio.say(face, marks)
+        picking = false
+        mend(off, look)
     }
 }
 

@@ -33,6 +33,7 @@ import app.huipai.brain.Img
 import app.huipai.brain.Look
 import app.huipai.brain.Looks
 import app.huipai.brain.Models
+import app.huipai.brain.Moles
 import app.huipai.brain.Repair
 import app.huipai.brain.Say
 import app.huipai.brain.Scene
@@ -70,6 +71,8 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
     private val composer by lazy { Composer(models) }
     private val looks by lazy { Looks(asset("looks.bin")) }
     private val words by lazy { Words(String(asset("words.txt"))) }
+    /** 人在脸上点过的：哪颗留着，哪颗去掉。 */
+    @Volatile private var moles = Moles.of(prefs.getString("moles", "")!!, System.currentTimeMillis())
 
     /** 前后两个相机，用到哪个才准备哪个。 */
     private val back by lazy { Cam(act, false, eyes, ::look) }
@@ -215,6 +218,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         zoom = cam.zoom
         lenses = (if (selfie) listOf(1f) else listOf(1f, 2f, 5f)).filter { it <= cam.range.endInclusive }.let { if (cam.range.start < .9f) listOf(cam.range.start) + it else it }
         if (selfie) fit = Look.PORTRAIT
+        lift = 1f
         dress()
     }
 
@@ -243,8 +247,23 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
 
     private fun dress() {
         worn = chosen ?: fit
+        paint()
+    }
+
+    private fun paint() {
         val (l, picked, glass) = Triple(worn, chosen != null, cam.glass)
-        brain.execute { glass.wear(looks.table(l, picked)) }
+        brain.execute { glass.wear(looks.table(l, picked, lift)) }
+    }
+
+    /** 脸在的画面偏暗，提亮几倍，和成片一个算法：取景时、实况里、成片才是一样亮。慢慢变，免得一闪一闪。 */
+    @Volatile private var lift = 1f
+    private var weighed = 0L
+
+    private fun weigh(im: Img, now: Long) {
+        if (now - weighed < 500) return
+        weighed = now
+        val to = lift + .5f * (looks.lift(im, faces.maxByOrNull { it.box.area }?.box?.takeIf { it.w > .06f }) - lift)
+        if (abs(to / lift - 1) > .02f) { lift = to; paint() }
     }
 
     /** 自动的：看看现在该配哪种。 */
@@ -268,6 +287,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         if (ready && tick++ % 2 == 0) {
             val im = g.upright(hold.turned, 4)
             faces = models.faces(im).filter { it.score > .6f }
+            weigh(im, now)
             cam.glass.faces(faces.map { f -> Face(upright(f.box, hold.turned), f.score, f.points.map { Coach.toView(it.first, it.second, hold.turned) }) })
             if (selfie && coaching) {
                 mirror.frame(im, faces, hold, now)
@@ -438,10 +458,10 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
     private fun make(b: Bitmap, lit: Boolean, s: Shot, look: Look?, pick: Pair<Float, Float>?, live: Boolean, save: (ByteArray) -> Uri): Pair<Made, Advice> {
         val before = Photos.view(b)
         val a = composer.advise(Photos.level(before, s.tilt).img(), live = false, pick, if (live) .86f else .72f)
-        val f = Photos.fix(b, Repair(s.tilt, emptyList(), repair(a, s.tilt).frame, a.scene), emptySet(), lit, models, looks, look, s.focal)
+        val f = Photos.fix(b, Repair(s.tilt, emptyList(), repair(a, s.tilt).frame, a.scene), emptySet(), lit, models, looks, look, s.focal, moles, s.selfie)
         val uri = save(Photos.done(act, f.photo, Photos.about(act, Uri.fromFile(s.raw)), look))
         f.photo.recycle()
-        return Made(Shot(uri, s.raw), before, f.view, f.did, look, false, a.scene, f.face) to a
+        return Made(Shot(uri, s.raw), before, f.view, f.did, look, false, a.scene, f.face, f.patched) to a
     }
 
     /** 换一种色调，从原样重新做一遍；[plain] 是换回原图。相册里那张跟着换，实况的视频留着。 */
@@ -460,10 +480,17 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         }
     }
 
+    /** 人在 [p] 这张脸上改了这几颗：以后每张照片都照办。他自己补点的是网络漏掉的痘，过一阵就好了，记 30 天。 */
+    fun say(p: Patched, marks: List<Mark>) {
+        val now = System.currentTimeMillis()
+        for (m in marks) moles = moles.say(p.mesh, m.x, m.y, m.kept, if (m.found) Long.MAX_VALUE else now + Photos.DAYS * 86_400_000L)
+        prefs.edit().putString("moles", moles.toString()).apply()
+    }
+
     /** 每种色调上在这张照片的小样上是什么样子。 */
     fun samples(b: Bitmap, done: (Map<Look, Bitmap>) -> Unit) = brain.execute {
         val small = Photos.view(b, 200f)
-        val all = Look.entries.associateWith { l -> small.copy(Bitmap.Config.ARGB_8888, true).also { Dark.grade(it, looks.table(l, true), 0f, l.corner) } }
+        val all = Look.entries.associateWith { l -> small.copy(Bitmap.Config.ARGB_8888, true).also { Dark.grade(it, looks.table(l, true, 1f), 0f, l.corner) } }
         act.runOnUiThread { done(all) }
     }
 
@@ -487,7 +514,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
         val f = reading {
             val (lit, made, focal) = with(Photos) { about(act, c.uri).let { Triple(it.lit, it.done, it.focal) } }
             // 会拍做过的成片，光线、皮肤、色调都调过了，不再来一遍
-            Photos.fix(Photos.load(act, c.uri), composer.plan(c.photo, Fix.LEVEL !in off), if (made) off + Fix.LIGHT + Fix.FACE + Fix.COLOR else off, lit, models, looks, look, focal)
+            Photos.fix(Photos.load(act, c.uri), composer.plan(c.photo, Fix.LEVEL !in off), if (made) off + Fix.LIGHT + Fix.FACE + Fix.COLOR else off, lit, models, looks, look, focal, moles, false)
         }
         act.runOnUiThread { done(f) }
     }
