@@ -143,9 +143,9 @@ private fun Finished(c: Compare, first: Made, studio: Studio, onAnother: () -> U
     }
 }
 
-/** 痣被当成痘去掉了，从这里补回来。 */
+/** 去痘去得不对（痣被去掉了、痘没去掉），从这里改。 */
 @Composable
-private fun Missing(on: Boolean, onClick: () -> Unit) = T("痣没了？点这里", 13, Modifier.clip(CircleShape).background(C.card).clickable(enabled = on, onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp), C.amber)
+private fun Missing(on: Boolean, onClick: () -> Unit) = T("看去掉了哪些", 13, Modifier.clip(CircleShape).background(C.card).clickable(enabled = on, onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp), C.amber)
 
 /** 色调：每一种都先在这张照片的小样上试给人看。[plain]：现在是原图；[onPlain] 是换回原图，旧照片没有这一项。 */
 @Composable

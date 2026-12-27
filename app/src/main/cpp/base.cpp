@@ -97,6 +97,15 @@ Plane shrink(const Plane& s) {
     return o;
 }
 
+Plane gauss(Plane a, float sigma) { const int r = std::max(1, int(sigma * .95f + .5f)); return box(box(box(a, r), r), r); }
+
+float look(const Plane& p, float x, float y) {
+    x = std::clamp(x, 0.f, float(p.w - 1)); y = std::clamp(y, 0.f, float(p.h - 1));
+    const int i = std::min(int(x), p.w - 2), j = std::min(int(y), p.h - 2);
+    const float *a = p.row(j) + i, *b = a + p.w, u = x - float(i), v = y - float(j);
+    return lerp(lerp(a[0], a[1], u), lerp(b[0], b[1], u), v);
+}
+
 float quantile(std::vector<float> v, float p) {
     const auto i = v.begin() + std::ptrdiff_t(p * float(v.size() - 1));
     std::nth_element(v.begin(), i, v.end());

@@ -17,7 +17,8 @@ data class Mark(val x: Float, val y: Float, val r: Float, val kept: Boolean, val
 class Patched(val photo: Bitmap, val marks: List<Mark>, val mesh: FloatArray)
 
 /**
- * 微 P：别人看不出修过。痘和痘印换成旁边自己的好皮肤，皱纹、泛红淡一些，脸上补一点光，离太近拍大了的鼻子还原。痣和毛孔留着，脸型和五官不动。
+ * 修脸，照杂志修图师的路子：人原本的样子留着，只动临时的。痘和痘印换成旁边自己的好皮肤，深一块浅一块的地方匀一匀，泛红收一点，离太近拍大了的鼻子还原。
+ * 痣、雀斑、毛孔、纹路、脸上的明暗都留着，不磨皮、不美白、不补光，脸型和五官不动。
  * @param focal 焦距有多少像素，不知道就是 0
  * @param mirrored 这张是照镜子的样子（自拍）
  */

@@ -101,7 +101,7 @@ elif sys.argv[1] == 'fix':      # 诊断页上点「一键改好」
     if ok and 'mole' in sys.argv[2]:      # 两颗痣该留着，两颗痘该去掉；各点一颗换过来，再改一遍要照办
         a = last.get('spots', []); keep, drop = [s for s in a if s[2]], [s for s in a if not s[2]]; good = len(keep) == 2 and len(drop) > 0
         print('   痣留着', len(keep), '颗，去掉', len(drop), '颗', '' if good else '!! 痣没认对')
-        tap_text('痣没了？点这里'); time.sleep(1.5); shot(sys.argv[2] + '-spots'); m = re.search(r'content-desc="脸"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen())
+        tap_text('看去掉了哪些'); time.sleep(1.5); shot(sys.argv[2] + '-spots'); m = re.search(r'content-desc="脸"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen())
         if good and m:
             x0, y0, x1, y1 = map(int, m.groups())
             for s in (keep[0], drop[0]): sh('input', 'tap', str(int(x0 + s[0] * (x1 - x0))), str(int(y0 + s[1] * (y1 - y0)))); time.sleep(.6)

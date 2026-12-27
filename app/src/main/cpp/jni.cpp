@@ -98,12 +98,13 @@ JNIEXPORT jfloatArray JNICALL Java_app_huipai_Dark_heal(JNIEnv* e, jobject, jobj
 
 JNIEXPORT void JNICALL Java_app_huipai_Dark_soften(JNIEnv* e, jobject, jobject bitmap, jintArray box, jfloatArray mesh, jfloatArray layer, jfloatArray specks, jfloat focal) {
     Pixels p(e, bitmap);
-    soften(p.p, int(p.i.width), int(p.i.height), int(p.i.stride), person(e, box, mesh), floats(e, layer).data(), every<4>(floats(e, specks)), focal);
+    soften(p.p, int(p.i.stride), person(e, box, mesh), floats(e, layer).data(), every<4>(floats(e, specks)), focal);
 }
 
-JNIEXPORT void JNICALL Java_app_huipai_Dark_grade(JNIEnv* e, jobject, jobject bitmap, jfloatArray lut, jfloat grain, jfloat corner) {
+JNIEXPORT void JNICALL Java_app_huipai_Dark_grade(JNIEnv* e, jobject, jobject bitmap, jfloatArray lut, jfloat grain, jfloat corner, jfloatArray at, jfloat depth) {
     Pixels p(e, bitmap);
-    grade(p.p, int(p.i.width), int(p.i.height), int(p.i.stride), floats(e, lut).data(), grain, corner);
+    const std::vector<float> c = floats(e, at);
+    grade(p.p, int(p.i.width), int(p.i.height), int(p.i.stride), floats(e, lut).data(), grain, corner, {c[0], c[1]}, depth);
 }
 
 JNIEXPORT void JNICALL Java_app_huipai_Dark_mirror(JNIEnv* e, jobject, jobject bitmap) {

@@ -40,7 +40,7 @@ class Selfie {
             hold.down > 16 -> step("手机再抬高一点", "从下往上拍显脸大，和眼睛一样高最好")
             face < 75 && all > 1.6f * face -> step("转个身，让光照到脸上", "背后太亮，脸会黑")
             face < 45 -> step("找个亮一点的地方", "脸上光不够，拍出来不干净")
-            max(left, right) > 1.9f * minOf(left, right) -> step("脸往${if (left > right) "左" else "右"}边转一点", "那边亮，脸上的光会更匀")
+            max(left, right) > 2.6f * minOf(left, right) -> step("脸往${if (left > right) "左" else "右"}边转一点", "那边亮，这半边脸太黑了")
             faces.size == 1 && eyes > .62f -> step("手机往下压一点", "头顶太空了，人更显眼")
             faces.size == 1 && b.y1 < .03f -> step("手机往上抬一点", "头顶快切到了")
             else -> Cue(Phase.READY, if (faces.size > 1) "可以拍了，看镜头" else "可以拍了", if (faces.size > 1) "大家都在画面里" else "看镜头，不看屏幕，眼睛更有神")

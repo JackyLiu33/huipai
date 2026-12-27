@@ -111,7 +111,7 @@ private fun Welcome(studio: Studio) {
         T("会拍", 34, Modifier.padding(top = 20.dp), bold = true)
         T("按一下，直接能发", 17, Modifier.padding(top = 4.dp, bottom = 26.dp), C.dim)
         Line(R.drawable.ic_check, C.green, "圆点亮了，移动手机，用圆环套住它")
-        Line(R.drawable.ic_bulb, C.amber, "拍完自动修好", "转正、调色、把皮肤修干净，原图也留着")
+        Line(R.drawable.ic_bulb, C.amber, "拍完自动修好", "转正、调光调色、去掉痘痘，你原本的样子留着")
         Line(R.drawable.ic_tap, C.text, "左右滑换色调，点哪里拍哪里")
         Line(R.drawable.ic_lock, C.dim, "照片只留在手机里", "没有联网权限，修图也在手机里做")
         Spacer(Modifier.weight(1f))

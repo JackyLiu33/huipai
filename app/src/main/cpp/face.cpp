@@ -1,6 +1,6 @@
-// 微 P：别人看不出修过，但其实修了。
-// 哪里有痘、磨皮层长什么样，由阿里达摩院 ABPN（Apache 2.0）的两个网络给出；这里照着动照片：
-// 痘用旁边的好皮肤补上（像修图师的修复画笔），磨皮层只管大块的明暗和颜色，毛孔、胡茬、睫毛一点不碰。痣留着。
+// 修脸，照杂志修图师的路子：人原本的样子留着，只动临时的。
+// 哪里有痘、哪里该提亮压暗，由阿里达摩院 ABPN（Apache 2.0）的两个网络给出；这里照着动照片：
+// 痘用旁边的好皮肤补上（修复画笔），深一块浅一块的地方匀一匀（加深减淡）。痣、雀斑、毛孔、细纹、脸上的明暗都不碰，不磨皮、不美白、不补光。
 #include "dark.h"
 
 namespace dark {
@@ -27,15 +27,6 @@ void fill(Plane& m, std::vector<Dot> p, float grow, float v) {
         std::sort(x.begin(), x.end());
         for (size_t i = 0; i + 1 < x.size(); i += 2) for (int u = std::max(0, int(std::ceil(x[i]))); u <= std::min(m.w - 1, int(x[i + 1])); ++u) m.at(u, y) = v;
     }
-}
-
-Plane gauss(Plane a, float sigma) { const int r = std::max(1, int(sigma * .95f + .5f)); return box(box(box(a, r), r), r); }
-
-float look(const Plane& p, float x, float y) {
-    x = std::clamp(x, 0.f, float(p.w - 1)); y = std::clamp(y, 0.f, float(p.h - 1));
-    const int i = std::min(int(x), p.w - 2), j = std::min(int(y), p.h - 2);
-    const float *a = p.row(j) + i, *b = a + p.w, u = x - float(i), v = y - float(j);
-    return lerp(lerp(a[0], a[1], u), lerp(b[0], b[1], u), v);
 }
 
 /// 照片上的一块。
@@ -237,47 +228,45 @@ std::vector<Speck> heal(uint8_t* rgba, int stride, const Face& f, const float* p
     return all;
 }
 
-void soften(uint8_t* rgba, int W, int H, int stride, const Face& f, const float* layer, const std::vector<Speck>& spots, float focal) {
+void soften(uint8_t* rgba, int stride, const Face& f, const float* layer, const std::vector<Speck>& spots, float focal) {
     const Patch q{rgba, stride, f.x, f.y, f.w, f.h};
     const Map map(f, L);
     const Rgb c = q.small(L);
-    const Plane skin = map.skin(L), edge = gauss(skin, map.wide * .025f);
+    const Plane skin = map.skin(L), edge = gauss(skin, map.wide * .025f), around = gauss(skin, map.wide * .09f);
     const size_t n = size_t(L) * L;
-    // 磨皮层：.5 是不动，比它大是提亮，比它小是压暗。力度八成；到边上慢慢收掉；痣那里不动
-    Rgb m{Plane(L, L), Plane(L, L), Plane(L, L)};
-    for (int y = 0; y < L; ++y) for (int x = 0; x < L; ++x) {
-        float k = .8f * std::clamp(float(std::min({x, y, L - 1 - x, L - 1 - y})) / 20.f, 0.f, 1.f);
-        for (const Speck& s : spots) if (s[3] > 0) k *= smooth(1.f, 1.6f, std::hypot(float(x) - s[0] * L, float(y) - s[1] * L) / (s[2] * L));
-        for (size_t z = 0; z < 3; ++z) m[z].at(x, y) = (layer[z * n + size_t(y * L + x)] - .5f) * k;
+    // 网络给的那一层：.5 是不动，比它大是提亮，比它小是压暗，就是修图师的“加深减淡”。
+    // 只留中间那一段粗细，用六成：大片的明暗是脸的立体感和本来的肤色，不动（动了脸就平了、白了）；细的是毛孔、细纹、雀斑，也不动。痣那里不动
+    Rgb m;
+    for (size_t z = 0; z < 3; ++z) {
+        Plane all(L, L), on(L, L);
+        for (size_t i = 0; i < n; ++i) { all.v[i] = layer[z * n + i] - .5f; on.v[i] = all.v[i] * skin.v[i]; }
+        m[z] = gauss(std::move(all), map.wide * .008f);
+        const Plane broad = gauss(std::move(on), map.wide * .09f);
+        for (size_t i = 0; i < n; ++i) m[z].v[i] = .6f * edge.v[i] * (m[z].v[i] - broad.v[i] / std::max(around.v[i], .05f));
     }
-    // 泛红：比脸上大多数地方红出来的，收回一半
+    for (const Speck& s : spots) if (s[3] > 0) for (int y = 0; y < L; ++y) for (int x = 0; x < L; ++x) {
+        const float k = smooth(1.f, 1.6f, std::hypot(float(x) - s[0] * L, float(y) - s[1] * L) / (s[2] * L));
+        if (k < 1) for (Plane& p : m) p.at(x, y) *= k;
+    }
+    // 泛红：比脸上大多数地方红出来的，收回一些。红得不多的是脸颊本来的血色，只收三成；红得厉害的是发炎，收六成
     Plane red(L, L);
-    std::vector<float> all, bright;
-    for (size_t i = 0; i < n; ++i) { red.v[i] = c[0].v[i] - c[1].v[i]; if (skin.v[i] > 0) { all.push_back(red.v[i]); bright.push_back(decode(.299f * c[0].v[i] + .587f * c[1].v[i] + .114f * c[2].v[i])); } }
+    std::vector<float> all;
+    for (size_t i = 0; i < n; ++i) { red.v[i] = c[0].v[i] - c[1].v[i]; if (skin.v[i] > 0) all.push_back(red.v[i]); }
     if (all.empty()) return;
-    const float usual = quantile(all, .5f), face = quantile(bright, .5f);
+    const float usual = quantile(all, .5f);
     red = gauss(std::move(red), map.wide * .02f);
-    for (size_t i = 0; i < n; ++i) red.v[i] = .5f * std::max(0.f, red.v[i] - usual - .015f) * edge.v[i];
-    // 补光：像面前有一块柔光板。脸比整张照片暗得多（背着光）就多补一点
-    double sum = 0; int cnt = 0;
-    for (int y = 0; y < H; y += 16) for (int x = 0; x < W; x += 16, ++cnt) { const uint8_t* p = rgba + size_t(y) * size_t(stride) + size_t(x) * 4; sum += double(decode((.299f * float(p[0]) + .587f * float(p[1]) + .114f * float(p[2])) / 255)); }
-    const float lift = std::clamp(.12f + .12f * std::log2(float(sum / cnt) / std::max(.02f, face)), .08f, .34f);
-    const Dot mid = map.p[6];
-    Plane glow(L, L);
-    for (int y = 0; y < L; ++y) for (int x = 0; x < L; ++x) glow.at(x, y) = lift * smooth(1.2f, .25f, std::hypot(float(x) - mid[0], (float(y) - mid[1]) * .8f) / map.wide);
+    for (size_t i = 0; i < n; ++i) { const float e = std::max(0.f, red.v[i] - usual - .015f); red.v[i] = lerp(.3f, .6f, smooth(.05f, .14f, e)) * e * edge.v[i]; }
 
     rows(f.h, 16, [&](int a, int b) {
         for (int y = a; y < b; ++y) for (int x = 0; x < f.w; ++x) {
             const float sx = (float(x) + .5f) * float(L) / float(f.w) - .5f, sy = (float(y) + .5f) * float(L) / float(f.h) - .5f;
-            const float t = look(red, sx, sy), g = look(glow, sx, sy);
+            const float t = look(red, sx, sy);
             uint8_t* o = q.at(x, y);
             for (size_t k = 0; k < 3; ++k) {
                 float v = float(o[k]) / 255;
                 v += 2 * look(m[k], sx, sy) * v * (1 - v);      // 柔光叠加
-                v += k == 0 ? -.55f * t : k == 1 ? .45f * t : .1f * t;
-                v = std::clamp(v, 0.f, 1.f);
-                v += g * v * (1 - v);
-                o[k] = uint8_t(v * 255 + .5f);
+                v += k == 0 ? -.6f * t : .3f * t;      // 红的往不红不黄的中间收；只加绿会发黄
+                o[k] = uint8_t(std::clamp(v, 0.f, 1.f) * 255 + .5f);
             }
         }
     });

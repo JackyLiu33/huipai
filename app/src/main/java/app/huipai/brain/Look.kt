@@ -5,9 +5,9 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
 
-/** 色调。[grain] 是胶片颗粒多少，[corner] 是四角压暗多少。顺序和 looks.bin 里的一样。 */
-enum class Look(val title: String, val grain: Float = 0f, val corner: Float = 0f) {
-    CLEAR("通透"), FILM("胶片", .035f, .16f), JAPAN("日系"), NIGHT("夜色"), CCD("CCD", .03f, .1f), MONO("黑白", .05f, .18f), PORTRAIT("人像"), FOOD("美食");
+/** 色调。[grain] 是胶片颗粒多少，[corner] 是主角四周压暗多少，[depth] 是明暗的层次加几成。顺序和 looks.bin 里的一样。 */
+enum class Look(val title: String, val grain: Float = 0f, val corner: Float = 0f, val depth: Float = 0f) {
+    CLEAR("通透"), FILM("胶片", .035f, .16f), JAPAN("日系"), NIGHT("夜色"), CCD("CCD", .03f, .1f), MONO("黑白", .05f, .18f, .25f), PORTRAIT("人像", .02f, .15f, .2f), FOOD("美食");
 
     companion object {
         /** 照着拍的是什么来配：看得见脸就是人像，再看有没有吃的、是不是夜里，别的都要通透。 */

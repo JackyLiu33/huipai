@@ -490,7 +490,7 @@ class Studio(private val act: ComponentActivity) : DefaultLifecycleObserver {
     /** 每种色调上在这张照片的小样上是什么样子。 */
     fun samples(b: Bitmap, done: (Map<Look, Bitmap>) -> Unit) = brain.execute {
         val small = Photos.view(b, 200f)
-        val all = Look.entries.associateWith { l -> small.copy(Bitmap.Config.ARGB_8888, true).also { Dark.grade(it, looks.table(l, true, 1f), 0f, l.corner) } }
+        val all = Look.entries.associateWith { l -> small.copy(Bitmap.Config.ARGB_8888, true).also { Dark.grade(it, looks.table(l, true, 1f), 0f, l.corner, floatArrayOf(.5f, .5f), l.depth) } }
         act.runOnUiThread { done(all) }
     }
 

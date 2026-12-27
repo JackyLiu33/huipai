@@ -34,10 +34,10 @@ object Dark {
      * 返回找到的每一颗，四个数一颗：在这一块的左右、上下、多大（0..1），1 是当痣留着、0 是去掉了。
      */
     external fun heal(photo: Bitmap, box: IntArray, mesh: FloatArray, prob: FloatArray, said: FloatArray): FloatArray
-    /** 匀肤色、补一点光、还原鼻子大小。[layer] 是磨皮层，[specks] 是 heal 找到的，留着的痣不动；[focal] 是焦距有多少像素，不知道就是 0。 */
+    /** 深一块浅一块的地方匀一匀、泛红收一点、还原鼻子大小。[layer] 是网络给的提亮压暗层，[specks] 是 heal 找到的，留着的痣不动；[focal] 是焦距有多少像素，不知道就是 0。 */
     external fun soften(photo: Bitmap, box: IntArray, mesh: FloatArray, layer: FloatArray, specks: FloatArray, focal: Float)
-    /** 照色表 [lut] 换颜色，撒颗粒，压四角。 */
-    external fun grade(photo: Bitmap, lut: FloatArray, grain: Float, corner: Float)
+    /** 加一点明暗的层次（[depth]），照色表 [lut] 换颜色，撒颗粒，把 [at]（主角在哪，0..1）四周压暗一点。 */
+    external fun grade(photo: Bitmap, lut: FloatArray, grain: Float, corner: Float, at: FloatArray, depth: Float)
     /** 左右翻。 */
     external fun mirror(photo: Bitmap)
     /** 照片上的一块缩成 n×n：红、绿、蓝三份，0..1。这个不改照片。 */
